@@ -30,6 +30,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -137,6 +138,23 @@ def camera_state(conn, cam, phone_ts: float = 0.0, first: bool = True) -> dict:
 
 def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> FastAPI:
     app = FastAPI(title="TANOD Dashboard")
+
+    @app.middleware("http")
+    async def security_guard(request: Request, call_next):
+        """Block cross-site form posts (CSRF) and add browser security headers.
+        Basic auth is sent by the browser on every request, even one started by another
+        site, so any POST whose Origin is not this dashboard is refused."""
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            cross = request.headers.get("sec-fetch-site") == "cross-site"
+            if cross or (origin and origin != "null" and urlsplit(origin).netloc != request.headers.get("host")):
+                return JSONResponse({"detail": "Cross-site request blocked"}, status_code=403)
+        response = await call_next(request)
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
     app.state.conn = db.ThreadConn(db_path or os.environ.get("TANOD_DB", "data/tanod.db"))
     app.state.enforcer = enforcer or Enforcer(dry_run=os.environ.get("TANOD_DRY_RUN", "1") != "0")
     app.state.frames = {}  # camera ip -> (latest JPEG from its phone page, time received)
