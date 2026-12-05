@@ -64,13 +64,20 @@ def build_payload(text: str, chat_id: str | None = None) -> dict:
     }
 
 
+def _http_only(url: str) -> str:
+    """Refuse file:// and other schemes, so a bad TANOD_ALERT_ENDPOINT can't read local files."""
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError(f"Alert endpoint must be http or https, got: {url.split(':', 1)[0]}")
+    return url
+
+
 def send(payload: dict, endpoint: str | None = None, token: str | None = None, timeout: float = 5.0) -> dict:
     endpoint = (endpoint or os.environ.get("TANOD_ALERT_ENDPOINT", DEFAULT_ENDPOINT)).rstrip("/")
     token = token or os.environ.get("TANOD_BOT_TOKEN", "test-token")
-    url = f"{endpoint}/bot{token}/sendMessage"
+    url = _http_only(f"{endpoint}/bot{token}/sendMessage")
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310: scheme checked by _http_only
         return json.loads(r.read().decode() or "{}")
 
 
@@ -119,7 +126,7 @@ def _cli(argv=None):
     if token == "test-token":
         raise SystemExit("Put TANOD_BOT_TOKEN in .env first.")
     endpoint = os.environ.get("TANOD_ALERT_ENDPOINT", "https://api.telegram.org").rstrip("/")
-    with urllib.request.urlopen(f"{endpoint}/bot{token}/getUpdates", timeout=10) as r:
+    with urllib.request.urlopen(_http_only(f"{endpoint}/bot{token}/getUpdates"), timeout=10) as r:  # nosec B310: scheme checked
         updates = json.loads(r.read().decode()).get("result", [])
     chats = {}
     for u in updates:

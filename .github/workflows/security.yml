@@ -1,0 +1,35 @@
+name: Tests and security scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt bandit
+      - name: Unit tests (pytest)
+        env:
+          TANOD_DRY_RUN: "1"
+        run: pytest -q
+      - name: Python security scan (Bandit, medium and high only)
+        run: bandit -r gateway dashboard alerts tools -ll
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Secret scan (Gitleaks, full history)
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact -v
