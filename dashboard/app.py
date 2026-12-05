@@ -217,7 +217,10 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
 
         if st["source"] == "url":
             try:
-                upstream = urllib.request.urlopen(os.environ["TANOD_CAMERA_URL"], timeout=5)
+                cam_url = os.environ["TANOD_CAMERA_URL"]
+                if not cam_url.lower().startswith(("http://", "https://")):
+                    raise HTTPException(500, "TANOD_CAMERA_URL must be http or https")
+                upstream = urllib.request.urlopen(cam_url, timeout=5)  # nosec B310: scheme checked above
             except OSError as e:
                 raise HTTPException(502, f"Camera not reachable: {e}")
 

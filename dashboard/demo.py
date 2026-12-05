@@ -67,14 +67,16 @@ def build_data(path: Path, cameras: int = 1) -> None:
     now = time.time()
     rows = conn.execute("SELECT id FROM events ORDER BY id").fetchall()
     keep = rows[:1]  # the A1 port scan block, shown as handled earlier today
-    conn.execute(f"DELETE FROM events WHERE id NOT IN ({','.join(str(r['id']) for r in keep) or 0})")
+    ids = [r['id'] for r in keep] or [0]
+    conn.execute(f"DELETE FROM events WHERE id NOT IN ({','.join('?' * len(ids))})", ids)  # nosec B608: only placeholders are formatted in
     for r in keep:
         conn.execute("UPDATE events SET ts=?, released_at=? WHERE id=?", (now - 3 * 3600, now - 3 * 3600 + 600, r["id"]))
         conn.execute("INSERT INTO events (ts, kind, target_ip, target_mac, victim_ip, source, reason) "
                      "SELECT ?, 'release', target_ip, target_mac, victim_ip, 'user', 'Unblocked by owner' "
                      "FROM events WHERE id=?", (now - 3 * 3600 + 600, r["id"]))
     reg = demo_cameras_registry(cameras)
-    conn.execute(f"DELETE FROM devices WHERE ip NOT IN ({','.join(repr(ip) for ip in reg.devices)})")
+    ips = list(reg.devices) or ['']
+    conn.execute(f"DELETE FROM devices WHERE ip NOT IN ({','.join('?' * len(ips))})", ips)  # nosec B608: only placeholders are formatted in
     for d in reg.devices.values():
         db.upsert_device(conn, d.name, d.mac, d.ip, d.kind, d.link)
     conn.execute("UPDATE devices SET status='normal'")
@@ -223,7 +225,7 @@ def serve(port: int, host: str, lan: bool, lan_port: int, buttons: bool = False)
     import uvicorn
     if buttons:
         os.environ["TANOD_DEMO"] = "1"  # shows the Demo controls (attack picker, Reset, QR code)
-    for h, p in [(host, port)] + ([("0.0.0.0", lan_port)] if lan else []):
+    for h, p in [(host, port)] + ([("0.0.0.0", lan_port)] if lan else []):  # nosec B104: --lan opt-in, phones on the test network join
         with socket.socket() as sk:
             if sk.connect_ex(("127.0.0.1", p)) == 0:
                 raise SystemExit(f"Port {p} is already in use, most likely by another demo that is still running. "
@@ -236,7 +238,8 @@ def serve(port: int, host: str, lan: bool, lan_port: int, buttons: bool = False)
         ip = lan_ip()
         key, crt = make_cert(ip)
         os.environ["TANOD_LAN_URL"] = f"https://{ip}:{lan_port}"
-        configs.append(uvicorn.Config("dashboard.app:app", host="0.0.0.0", port=lan_port, log_level="warning",
+        configs.append(uvicorn.Config("dashboard.app:app", host="0.0.0.0", port=lan_port,  # nosec B104: --lan opt-in
+                                       log_level="warning",
                                       ssl_keyfile=key, ssl_certfile=crt))
         print(f"Phone camera: on each phone (same Wi-Fi), open  https://{ip}:{lan_port}/cam  and pick a camera")
         print("  The phone will warn that the certificate is not trusted; tap Show Details > visit this website.")
