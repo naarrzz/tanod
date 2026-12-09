@@ -131,7 +131,8 @@ def make_pipeline(models_dir: str | None = None, db_path: str | None = None, dry
     bank, baselines = load_bank(reg, models_dir)
     if dry_run is None:
         dry_run = os.environ.get("TANOD_DRY_RUN", "1") != "0"
-    enforcer = Enforcer(dry_run=dry_run, wlan=iface)
+    # hostapd_cli needs the Wi-Fi interface itself, even when we sniff a bridge (br0 on the Pi)
+    enforcer = Enforcer(dry_run=dry_run, wlan=os.environ.get("TANOD_WLAN") or iface)
     conn = None
     if db_path:
         from dashboard import db
