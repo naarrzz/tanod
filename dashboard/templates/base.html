@@ -41,6 +41,10 @@
   input[type=password], input[type=text], select, select.field { font:inherit; background:var(--bg); color:var(--ink); border:1px solid #36445c; border-radius:6px; padding:8px 10px; }
   input[type=password], input[type=text], select.field { display:block; margin-top:4px; width:100%; max-width:320px; }
   .table-wrap { overflow-x:auto; }
+  .auth { max-width:400px; margin:48px auto; }
+  .auth input[type=password], .auth input[type=text] { max-width:none; }
+  .auth .btn { width:100%; min-height:44px; }
+  .notice { background:var(--ok-bg); color:var(--ok); padding:10px 12px; border-radius:8px; }
 </style>
 </head>
 <body>
@@ -49,7 +53,8 @@
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f5a524" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>
     <span><b>TANOD</b><small>Threat Analysis and Network Observation Device</small></span>
   </a>
-  {% if user %}<span class="who">Signed in as <b>{{ user }}</b> ({{ user.role }}){% if user.is_admin %} · <a href="/accounts">Accounts</a>{% endif %} · <a href="/password">Change password</a></span>{% endif %}
+  {% if user %}<span class="who">Signed in as <b>{{ user }}</b> ({{ user.role }}){% if user.is_admin %} · <a href="/accounts">Accounts</a>{% endif %} · <a href="/password">My account</a></span>
+  <form method="post" action="/logout" style="margin:0"><button class="btn secondary" type="submit">Log out</button></form>{% endif %}
 </header>
 <main>
 {% block content %}{% endblock %}
