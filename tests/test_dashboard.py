@@ -252,3 +252,21 @@ def test_one_phone_per_camera(client):
     # once the first phone stops for a few seconds, another phone may take over
     client.app.state.frame_owner["192.168.50.20"] = ("aaa", 0.0)
     assert client.post(url + "bbb", content=JPEG, auth=auth).status_code == 200
+
+
+def test_blocks_cross_site_posts_and_sets_security_headers(client):
+    """Basic auth rides along on cross-site requests, so posts from another origin must be refused (CSRF)."""
+    evil = {"Origin": "https://evil.example"}
+    r = client.post("/accounts", data={"username": "x", "role": "admin"}, auth=ADMIN, headers=evil)
+    assert r.status_code == 403
+    r = client.post("/accounts", data={"username": "x", "role": "admin"}, auth=ADMIN,
+                    headers={"Sec-Fetch-Site": "cross-site"})
+    assert r.status_code == 403
+    assert db.get_role(client.app.state.conn, "x") is None
+    ok = client.post("/accounts", data={"username": "x", "role": "admin"}, auth=ADMIN,
+                     headers={"Origin": "http://testserver"})
+    assert ok.status_code == 200 and db.get_role(client.app.state.conn, "x") == "admin"
+    page = client.get("/", auth=ADMIN)
+    assert page.headers["X-Frame-Options"] == "DENY"
+    assert page.headers["X-Content-Type-Options"] == "nosniff"
+    assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
