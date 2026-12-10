@@ -190,6 +190,9 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
             "demo": os.environ.get("TANOD_DEMO") == "1",
             "lan_url": os.environ.get("TANOD_LAN_URL"),
             "attacks": ATTACKS,
+            "detections": db.list_detections(conn) if user.is_admin else [],
+            "users": db.list_users(conn) if user.is_admin else [],
+            "telegram_on": telegram.configured(),
         })
 
     @app.get("/camera/status")

@@ -41,6 +41,15 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'user',  -- admin (the research team) | user (camera owner)
     pw_hash TEXT NOT NULL        -- pbkdf2_sha256$iterations$salt$hash
 );
+CREATE TABLE IF NOT EXISTS detections (
+    code TEXT PRIMARY KEY,       -- A1..A9 from the attack list
+    name TEXT NOT NULL,
+    cia TEXT NOT NULL,           -- which of C, I, A the attack hits
+    suricata INTEGER NOT NULL,   -- 1 when Setup A (Suricata only) caught it
+    iforest INTEGER NOT NULL,    -- 1 when the Isolation Forest caught it
+    binding INTEGER NOT NULL,    -- 1 when the IP-MAC binding check caught it
+    ts REAL NOT NULL             -- when this attack was last run
+);
 """
 ROLES = ("admin", "user")
 
@@ -158,6 +167,35 @@ def mark_released(conn, target) -> int:
             conn.execute("UPDATE devices SET status='normal' WHERE ip=?", (v,))
     conn.commit()
     return cur.rowcount
+
+
+def record_detection(conn, code, name, cia, suricata, iforest, binding, ts=None) -> None:
+    """Save what each detector caught the last time this attack ran (simulation or demo)."""
+    conn.execute(
+        """INSERT INTO detections (code, name, cia, suricata, iforest, binding, ts) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET name=excluded.name, cia=excluded.cia, suricata=excluded.suricata,
+             iforest=excluded.iforest, binding=excluded.binding, ts=excluded.ts""",
+        (code, name, cia, int(bool(suricata)), int(bool(iforest)), int(bool(binding)), ts or time.time()))
+    conn.commit()
+
+
+def detection_result(row) -> str:
+    """Short verdict for the dashboard: what the AI adds over rules alone."""
+    s, i, b = row["suricata"], row["iforest"], row["binding"]
+    if s and i:
+        return "Both"
+    if i:
+        return "IF only"
+    if s:
+        return "Suricata only"
+    if b:
+        return "Binding check"
+    return "Missed"
+
+
+def list_detections(conn):
+    rows = conn.execute("SELECT * FROM detections ORDER BY code").fetchall()
+    return [{**dict(r), "result": detection_result(r)} for r in rows]
 
 
 # --- dashboard accounts ---------------------------------------------------

@@ -59,7 +59,7 @@ def build_data(path: Path, cameras: int = 1) -> None:
     from gateway import simulate
 
     conn = db.connect(path)
-    conn.executescript("DELETE FROM events; DELETE FROM devices;")
+    conn.executescript("DELETE FROM events; DELETE FROM devices; DELETE FROM detections;")
     conn.commit()
     with contextlib.redirect_stdout(io.StringIO()):
         simulate.main(["--db", str(path)])
@@ -141,6 +141,8 @@ def run_attack(path: Path, which: str, camera: int = 1, say=print) -> bool:
     say(f"  Suricata only (Setup A):  {S.fmt(res.first(res.suricata))}")
     say(f"  Isolation Forest:         {S.fmt(res.first(res.if_actions))}")
     say(f"  IP-MAC binding check:     {S.fmt(res.first(res.binding_actions))}")
+    code, name, cia = S.ATTACKS[which]
+    db.record_detection(conn, code, name, cia, res.suricata, res.if_actions, res.binding_actions)
     if not res.actions:
         say("  TANOD (Setup B): nothing detected. This attack is a known gap (see the paper's limitations).")
         return False

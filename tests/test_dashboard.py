@@ -270,3 +270,27 @@ def test_blocks_cross_site_posts_and_sets_security_headers(client):
     assert page.headers["X-Frame-Options"] == "DENY"
     assert page.headers["X-Content-Type-Options"] == "nosniff"
     assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+
+
+def test_detection_table_is_saved_and_admin_only(client):
+    conn = client.app.state.conn
+    db.record_detection(conn, "A7", "Hijacked camera sends its video to unknown servers", "C", False, True, False)
+    db.record_detection(conn, "A8", "Hijacked camera checks in with a command server", "C", False, False, False)
+    db.record_detection(conn, "A7", "Hijacked camera sends its video to unknown servers", "C", False, True, False)
+    rows = db.list_detections(conn)
+    assert [(r["code"], r["result"]) for r in rows] == [("A7", "IF only"), ("A8", "Missed")]
+    db.set_user(conn, "narz", "narz-secret-1", "Narz", "admin")
+    db.set_user(conn, "owner", "owner-secret-1", "Owner", "user")
+    a = client.get("/", auth=("narz", "narz-secret-1")).text
+    u = client.get("/", auth=("owner", "owner-secret-1")).text
+    assert "Detection by attack" in a and "IF only" in a and "Manage accounts" in a
+    assert "Detection by attack" not in u and "Manage accounts" not in u and "Your network is protected" in u
+
+
+def test_simulation_fills_the_detection_table(tmp_path):
+    from gateway import simulate
+    path = tmp_path / "sim.db"
+    simulate.main(["--db", str(path)])
+    rows = {r["code"]: r for r in db.list_detections(db.connect(path))}
+    assert set(rows) == {f"A{i}" for i in range(1, 10)}
+    assert rows["A7"]["result"] == "IF only" and rows["A8"]["result"] == "Missed"

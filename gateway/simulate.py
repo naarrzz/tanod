@@ -354,6 +354,8 @@ def main(argv=None):
         did = "; ".join(f"{a.kind} {a.key}" + (f" (MAC {a.mac})" if a.mac and a.target else "") for a in res.actions[:2]) or "nothing"
         print(f"{res.scenario.label:58s} {ATTACKS[key][2]:8s} {fmt(res.first(res.suricata)):10s} "
               f"{fmt(res.first(res.if_actions)):10s} {fmt(res.first(res.binding_actions)):10s} {did}")
+        code, name, cia = ATTACKS[key]
+        db.record_detection(conn, code, name, cia, res.suricata, res.if_actions, res.binding_actions)
         for act in res.actions:
             if act.kind == "block":
                 enforcer.block(act.target, act.mac)
