@@ -32,7 +32,7 @@ def stream_video(viewer: str, port: int, pps: int) -> None:
     """Send UDP 'video' to the viewer at ~pps packets per second (like RTP)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        sock.bind(("0.0.0.0", port))  # fixed source port, like a camera's RTP port
+        sock.bind(("0.0.0.0", port))  # nosec B104: lab VM only, fixed source port like a camera's RTP port
     except OSError:
         pass  # if the port is busy, still send from an ephemeral one
     rng = random.Random()
@@ -55,7 +55,7 @@ def serve_port(port: int, banner: bytes) -> None:
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        srv.bind(("0.0.0.0", port))
+        srv.bind(("0.0.0.0", port))  # nosec B104: lab VM only, Kali must reach the fake camera ports
     except PermissionError:
         print(f"  port {port} needs root (run with sudo), skipping")
         return
