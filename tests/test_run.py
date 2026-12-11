@@ -119,3 +119,10 @@ def test_registry_from_env_rejects_a_bad_camera_entry(monkeypatch):
     monkeypatch.setenv("TANOD_CAMERAS", "missing fields")
     with pytest.raises(ValueError):
         registry_from_env()
+
+
+def test_hostapd_commands_use_the_wifi_interface_when_sniffing_a_bridge(monkeypatch):
+    monkeypatch.setenv("TANOD_WLAN", "wlan0")
+    pipe = make_pipeline(dry_run=True, iface="br0")
+    cmds = pipe.enforcer.block(mac=ATTACKER_MAC)
+    assert ["hostapd_cli", "-i", "wlan0", "deauthenticate", ATTACKER_MAC] in cmds

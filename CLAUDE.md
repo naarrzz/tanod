@@ -39,6 +39,7 @@ See the table in README.md. In short: gateway/ (detection, decision, enforcement
 One branch and one PR per task. Narz reviews and merges.
 
 ### Christian, task 1: Raspberry Pi 5 setup kit (branch christian/pi-setup)
+**Status (2026-12-10):** Narz drafted the kit on branch narz/pi-setup (pi/setup.sh, pi/tanod-net.sh, docs/pi-setup.md). It is checked on a laptop only. Narz has the Pi and tests it himself: run it on the real Pi, go through the "Check it works" list in docs/pi-setup.md, and fix what fails. Christian stays on task 2 (bill of materials). The spec below is what the draft follows, except that the wired CCTV joins the same bridge and subnet as the Wi-Fi (the registry has one LAN).
 Goal: someone with a fresh Pi 5 (Raspberry Pi OS 64-bit) follows one doc and gets a working TANOD gateway.
 - pi/hostapd.conf: Wi-Fi AP on wlan0. WPA2/WPA3 (WPA3-SAE with WPA2 fallback, Protected Management Frames on where the camera supports it). Client isolation (ap_isolate=1). ctrl_interface on so `hostapd_cli -i wlan0 deny_acl ADD_MAC` and `deauthenticate` work (gateway/enforce.py calls these). macaddr_acl=0, so the deny list is what blocks.
 - pi/dnsmasq.conf: DHCP for the camera subnet, with a reserved IP per camera MAC (the registry is keyed by MAC), a lease file the gateway can read, and DNS.
