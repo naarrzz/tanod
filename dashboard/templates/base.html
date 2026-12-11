@@ -5,35 +5,57 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TANOD Dashboard</title>
 <style>
-  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --muted:#5b6470; --line:#dde1e6;
-          --ok:#1f7a3a; --bad:#b42318; --warn:#a15c00; --accent:#1d4ed8; }
+  :root { --bg:#0d131d; --card:#151d2b; --ink:#e6eaf2; --soft:#c3ccd9; --muted:#9aa6b8; --line:#263247; --line2:#1f2a3c;
+          --ok:#8fb8ff; --ok-bg:#14284a; --hit:#ffc35c; --hit-bg:#3a2a0c; --bad:#ff9b9b; --bad-bg:#3d1518;
+          --accent:#f5a524; --accent-ink:#1a1205; --chip:#263247; }
   * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.5 system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--ink); }
-  header { background:#111827; color:#fff; padding:12px 16px; display:flex; gap:12px; align-items:baseline; }
-  header a { color:#fff; text-decoration:none; font-weight:700; }
-  main { max-width:1000px; margin:0 auto; padding:16px; }
-  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  body { margin:0; font:15px/1.5 Inter, system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--ink); }
+  a { color:var(--ok); }
+  header { background:#0a0f17; border-bottom:1px solid var(--line2); padding:12px 20px; display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; }
+  .brand { display:flex; gap:10px; align-items:center; color:var(--ink); text-decoration:none; }
+  .brand b { font-size:18px; letter-spacing:.06em; }
+  .brand small { display:block; font-size:12px; color:var(--muted); }
+  .who { margin-left:auto; font-size:13px; color:var(--muted); }
+  .who b { color:var(--ink); }
+  .who a { color:var(--muted); }
+  main { max-width:1280px; margin:0 auto; padding:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:20px; }
   h2 { margin:0 0 12px; font-size:17px; }
+  h2 .muted { font-weight:400; font-size:13px; }
   table { width:100%; border-collapse:collapse; }
-  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--muted); font-weight:600; font-size:13px; }
-  .pill { display:inline-block; padding:2px 8px; border-radius:99px; font-size:12px; font-weight:600; }
-  .normal { background:#e6f4ea; color:var(--ok); }
-  .quarantined, .quarantine, .block, .alert { background:#fde8e7; color:var(--bad); }
-  .release { background:#e8eefc; color:var(--accent); }
-  .btn { display:inline-block; padding:6px 12px; border-radius:6px; background:var(--bad); color:#fff;
-         text-decoration:none; border:0; font:inherit; cursor:pointer; }
-  .btn.secondary { background:#e5e7eb; color:var(--ink); }
+  th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line2); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; white-space:nowrap; }
+  .mono { font-family:"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size:13px; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .normal, .release, .both { background:var(--ok-bg); color:var(--ok); }
+  .quarantined, .quarantine, .block, .if-only { background:var(--hit-bg); color:var(--hit); }
+  .alert, .missed { background:var(--bad-bg); color:var(--bad); }
+  .neutral { background:var(--chip); color:var(--soft); }
+  .btn { display:inline-block; padding:8px 14px; border-radius:6px; background:var(--accent); color:var(--accent-ink); font-weight:600;
+         text-decoration:none; border:0; font:inherit; cursor:pointer; min-height:36px; }
+  .btn.secondary { background:var(--chip); color:var(--ink); font-weight:400; border:1px solid #36445c; }
   .muted { color:var(--muted); }
-  .banner { background:#fff7e6; border:1px solid #f3d19e; color:var(--warn); padding:8px 12px; border-radius:6px; margin-bottom:16px; }
+  .banner { background:var(--hit-bg); border:1px solid #6b4d12; color:var(--hit); padding:10px 12px; border-radius:8px; margin-bottom:16px; }
   .error { color:var(--bad); font-weight:600; }
-  pre { background:#f3f4f6; padding:12px; border-radius:6px; overflow:auto; font-size:13px; }
-  input[type=password], input[type=text], select.field { display:block; margin-top:4px;  padding:6px 8px; border:1px solid var(--line); border-radius:6px; font:inherit; width:100%; max-width:320px; }
+  pre { background:#0a0f17; color:var(--soft); padding:12px; border-radius:6px; overflow:auto; font-size:13px; }
+  input[type=password], input[type=text], select, select.field { font:inherit; background:var(--bg); color:var(--ink); border:1px solid #36445c; border-radius:6px; padding:8px 10px; }
+  input[type=password], input[type=text], select.field { display:block; margin-top:4px; width:100%; max-width:320px; }
   .table-wrap { overflow-x:auto; }
+  .auth { max-width:400px; margin:48px auto; }
+  .auth input[type=password], .auth input[type=text] { max-width:none; }
+  .auth .btn { width:100%; min-height:44px; }
+  .notice { background:var(--ok-bg); color:var(--ok); padding:10px 12px; border-radius:8px; }
 </style>
 </head>
 <body>
-<header><a href="/">TANOD</a><span class="muted" style="color:#9ca3af">Threat Analysis and Network Observation Device</span>{% if user %}<span class="muted" style="color:#9ca3af;margin-left:auto">Signed in as {{ user }} ({{ user.role }}){% if user.is_admin %} · <a href="/accounts" style="color:#9ca3af;font-weight:400;text-decoration:underline">Accounts</a>{% endif %} · <a href="/password" style="color:#9ca3af;font-weight:400;text-decoration:underline">Change password</a></span>{% endif %}</header>
+<header>
+  <a class="brand" href="/">
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f5a524" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>
+    <span><b>TANOD</b><small>Threat Analysis and Network Observation Device</small></span>
+  </a>
+  {% if user %}<span class="who">Signed in as <b>{{ user }}</b> ({{ user.role }}){% if user.is_admin %} · <a href="/accounts">Accounts</a>{% endif %} · <a href="/password">My account</a></span>
+  <form method="post" action="/logout" style="margin:0"><button class="btn secondary" type="submit">Log out</button></form>{% endif %}
+</header>
 <main>
 {% block content %}{% endblock %}
 </main>

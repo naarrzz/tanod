@@ -270,3 +270,123 @@ def test_blocks_cross_site_posts_and_sets_security_headers(client):
     assert page.headers["X-Frame-Options"] == "DENY"
     assert page.headers["X-Content-Type-Options"] == "nosniff"
     assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+
+
+def test_detection_table_is_saved_and_admin_only(client):
+    conn = client.app.state.conn
+    db.record_detection(conn, "A7", "Hijacked camera sends its video to unknown servers", "C", False, True, False)
+    db.record_detection(conn, "A8", "Hijacked camera checks in with a command server", "C", False, False, False)
+    db.record_detection(conn, "A7", "Hijacked camera sends its video to unknown servers", "C", False, True, False)
+    rows = db.list_detections(conn)
+    assert [(r["code"], r["result"]) for r in rows] == [("A7", "IF only"), ("A8", "Missed")]
+    db.set_user(conn, "narz", "narz-secret-1", "Narz", "admin")
+    db.set_user(conn, "owner", "owner-secret-1", "Owner", "user")
+    a = client.get("/", auth=("narz", "narz-secret-1")).text
+    u = client.get("/", auth=("owner", "owner-secret-1")).text
+    assert "Detection by attack" in a and "IF only" in a and "Manage accounts" in a
+    assert "Detection by attack" not in u and "Manage accounts" not in u and "Your network is protected" in u
+
+
+def test_simulation_fills_the_detection_table(tmp_path):
+    from gateway import simulate
+    path = tmp_path / "sim.db"
+    simulate.main(["--db", str(path)])
+    rows = {r["code"]: r for r in db.list_detections(db.connect(path))}
+    assert set(rows) == {f"A{i}" for i in range(1, 10)}
+    assert rows["A7"]["result"] == "IF only" and rows["A8"]["result"] == "Missed"
+
+
+def _accounts(client):
+    conn = client.app.state.conn
+    db.set_user(conn, "narz", "narz-secret-1", "Narz", "admin")
+    db.set_user(conn, "owner", "owner-secret-1", "Owner", "user")
+    return conn
+
+
+def test_browser_is_sent_to_login_page(client):
+    r = client.get("/accounts", headers={"accept": "text/html"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login?next=%2Faccounts"
+    assert "Sign in to TANOD" in client.get("/login").text
+
+
+def test_login_session_and_logout(client):
+    _accounts(client)
+    r = client.post("/login", data={"username": "Narz", "password": "narz-secret-1", "next": "/accounts"},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/accounts"
+    assert "httponly" in r.headers["set-cookie"].lower()
+    home = client.get("/").text
+    assert "Signed in as <b>narz</b>" in home and "Log out" in home
+    assert client.post("/logout", follow_redirects=False).status_code == 303
+    assert client.get("/").status_code == 401  # the session is gone, not just the cookie
+
+
+def test_login_never_redirects_off_site(client):
+    _accounts(client)
+    for bad in ("//evil.example", "https://evil.example", "/\\evil.example"):
+        r = client.post("/login", data={"username": "narz", "password": "narz-secret-1", "next": bad},
+                        follow_redirects=False)
+        assert r.headers["location"] == "/"
+
+
+def test_wrong_passwords_lock_the_account(client):
+    _accounts(client)
+    for _ in range(5):
+        assert client.post("/login", data={"username": "owner", "password": "nope"}).status_code == 401
+    r = client.post("/login", data={"username": "owner", "password": "owner-secret-1"})
+    assert r.status_code == 429 and "Wait 15 minutes" in r.text
+    assert client.get("/", auth=("owner", "owner-secret-1")).status_code == 429
+    # another account is not locked
+    assert client.post("/login", data={"username": "narz", "password": "narz-secret-1"},
+                       follow_redirects=False).status_code == 303
+
+
+def test_change_password_signs_out_other_sessions(client):
+    conn = _accounts(client)
+    other = db.create_session(conn, "owner")
+    client.post("/login", data={"username": "owner", "password": "owner-secret-1"})
+    r = client.post("/password", data={"current": "owner-secret-1", "new": "owner-secret-2", "again": "owner-secret-2"})
+    assert r.status_code == 200 and "other devices are signed out" in r.text
+    assert db.session_user(conn, other) is None
+    assert "Signed in as <b>owner</b>" in client.get("/").text  # this session stays
+
+
+def test_forgot_password_email_link(client, monkeypatch):
+    conn = _accounts(client)
+    db.set_email(conn, "owner", "owner@example.com")
+    monkeypatch.setenv("TANOD_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("TANOD_PUBLIC_URL", "https://tanod.example.com/")
+    sent = []
+    monkeypatch.setattr("dashboard.auth.send_reset", lambda to, user, link: sent.append((to, user, link)) or True)
+    # same answer for a real and an unknown account
+    a = client.post("/forgot", data={"who": "OWNER@example.com"}).text
+    b = client.post("/forgot", data={"who": "nobody"}).text
+    assert "reset link is on its way" in a and "reset link is on its way" in b
+    assert len(sent) == 1 and sent[0][:2] == ("owner@example.com", "owner")
+    link = sent[0][2]
+    assert link.startswith("https://tanod.example.com/reset?token=")
+    token = link.split("token=")[1]
+    assert "Pick a new password" in client.get(f"/reset?token={token}").text
+    bad = client.post("/reset", data={"token": token, "new": "owner-new-1", "again": "different"})
+    assert bad.status_code == 400
+    r = client.post("/reset", data={"token": token, "new": "owner-new-1", "again": "owner-new-1"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login?reset=1"
+    assert db.check_user(conn, "owner", "owner-new-1")
+    assert client.get(f"/reset?token={token}").status_code == 400  # works once
+
+
+def test_forgot_without_email_setup_prints_the_link(client, monkeypatch, caplog):
+    conn = _accounts(client)
+    db.set_email(conn, "owner", "owner@example.com")
+    monkeypatch.delenv("TANOD_SMTP_HOST", raising=False)
+    with caplog.at_level("WARNING"):
+        client.post("/forgot", data={"who": "owner"})
+    assert "/reset?token=" in caplog.text
+
+
+def test_user_saves_own_email(client):
+    conn = _accounts(client)
+    client.post("/login", data={"username": "owner", "password": "owner-secret-1"})
+    assert client.post("/account/email", data={"email": "not-an-email"}).status_code == 400
+    assert "Email saved" in client.post("/account/email", data={"email": "me@example.com"}).text
+    assert db.get_user(conn, "owner")["email"] == "me@example.com"

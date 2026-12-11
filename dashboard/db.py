@@ -41,6 +41,27 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'user',  -- admin (the research team) | user (camera owner)
     pw_hash TEXT NOT NULL        -- pbkdf2_sha256$iterations$salt$hash
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY, -- sha256 of the cookie value; the cookie itself is never stored
+    username TEXT NOT NULL,
+    created REAL NOT NULL,
+    expires REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS password_resets (
+    token_hash TEXT PRIMARY KEY, -- sha256 of the emailed token
+    username TEXT NOT NULL,
+    expires REAL NOT NULL,
+    used REAL
+);
+CREATE TABLE IF NOT EXISTS detections (
+    code TEXT PRIMARY KEY,       -- A1..A9 from the attack list
+    name TEXT NOT NULL,
+    cia TEXT NOT NULL,           -- which of C, I, A the attack hits
+    suricata INTEGER NOT NULL,   -- 1 when Setup A (Suricata only) caught it
+    iforest INTEGER NOT NULL,    -- 1 when the Isolation Forest caught it
+    binding INTEGER NOT NULL,    -- 1 when the IP-MAC binding check caught it
+    ts REAL NOT NULL             -- when this attack was last run
+);
 """
 ROLES = ("admin", "user")
 
@@ -48,7 +69,8 @@ ROLES = ("admin", "user")
 MIGRATIONS = {
     "devices": [("link", "TEXT NOT NULL DEFAULT 'wifi'")],
     "events": [("victim_ip", "TEXT")],
-    "users": [("role", "TEXT NOT NULL DEFAULT 'admin'")],  # accounts made before roles were the team's
+    "users": [("role", "TEXT NOT NULL DEFAULT 'admin'"),  # accounts made before roles were the team's
+              ("email", "TEXT")],  # for password reset links
 }
 
 
@@ -160,6 +182,35 @@ def mark_released(conn, target) -> int:
     return cur.rowcount
 
 
+def record_detection(conn, code, name, cia, suricata, iforest, binding, ts=None) -> None:
+    """Save what each detector caught the last time this attack ran (simulation or demo)."""
+    conn.execute(
+        """INSERT INTO detections (code, name, cia, suricata, iforest, binding, ts) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET name=excluded.name, cia=excluded.cia, suricata=excluded.suricata,
+             iforest=excluded.iforest, binding=excluded.binding, ts=excluded.ts""",
+        (code, name, cia, int(bool(suricata)), int(bool(iforest)), int(bool(binding)), ts or time.time()))
+    conn.commit()
+
+
+def detection_result(row) -> str:
+    """Short verdict for the dashboard: what the AI adds over rules alone."""
+    s, i, b = row["suricata"], row["iforest"], row["binding"]
+    if s and i:
+        return "Both"
+    if i:
+        return "IF only"
+    if s:
+        return "Suricata only"
+    if b:
+        return "Binding check"
+    return "Missed"
+
+
+def list_detections(conn):
+    rows = conn.execute("SELECT * FROM detections ORDER BY code").fetchall()
+    return [{**dict(r), "result": detection_result(r)} for r in rows]
+
+
 # --- dashboard accounts ---------------------------------------------------
 PBKDF2_ITERATIONS = 200_000
 
@@ -201,12 +252,88 @@ def get_role(conn, username: str) -> str | None:
 
 def delete_user(conn, username: str) -> int:
     cur = conn.execute("DELETE FROM users WHERE username=?", (username.lower(),))
+    conn.execute("DELETE FROM sessions WHERE username=?", (username.lower(),))
     conn.commit()
     return cur.rowcount
 
 
 def list_users(conn):
-    return conn.execute("SELECT username, display_name, role FROM users ORDER BY role, username").fetchall()
+    return conn.execute("SELECT username, display_name, role, email FROM users ORDER BY role, username").fetchall()
+
+
+def get_user(conn, username: str):
+    return conn.execute("SELECT username, display_name, role, email FROM users WHERE username=?",
+                        (username.lower(),)).fetchone()
+
+
+def find_user(conn, name_or_email: str):
+    """The account with this username or email (for Forgot password)."""
+    v = name_or_email.strip().lower()
+    return conn.execute("SELECT username, display_name, role, email FROM users WHERE username=? OR lower(email)=?",
+                        (v, v)).fetchone()
+
+
+def set_email(conn, username: str, email: str | None) -> None:
+    conn.execute("UPDATE users SET email=? WHERE username=?", (email or None, username.lower()))
+    conn.commit()
+
+
+# --- sign-in sessions and password resets ----------------------------------
+SESSION_TTL = 12 * 3600   # signed in for 12 hours, then sign in again
+RESET_TTL = 30 * 60       # a reset link works for 30 minutes, once
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_session(conn, username: str, ttl: float = SESSION_TTL) -> str:
+    token, now = secrets.token_urlsafe(32), time.time()
+    conn.execute("DELETE FROM sessions WHERE expires < ?", (now,))
+    conn.execute("INSERT INTO sessions (token_hash, username, created, expires) VALUES (?, ?, ?, ?)",
+                 (_token_hash(token), username.lower(), now, now + ttl))
+    conn.commit()
+    return token
+
+
+def session_user(conn, token: str) -> str | None:
+    row = conn.execute("SELECT username, expires FROM sessions WHERE token_hash=?", (_token_hash(token),)).fetchone()
+    return row["username"] if row and row["expires"] > time.time() else None
+
+
+def delete_session(conn, token: str) -> None:
+    conn.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
+    conn.commit()
+
+
+def delete_user_sessions(conn, username: str, keep: str | None = None) -> None:
+    """Sign the user out everywhere (except the session `keep`, e.g. the one changing the password)."""
+    conn.execute("DELETE FROM sessions WHERE username=? AND token_hash != ?",
+                 (username.lower(), _token_hash(keep) if keep else ""))
+    conn.commit()
+
+
+def create_reset(conn, username: str, ttl: float = RESET_TTL) -> str:
+    token = secrets.token_urlsafe(32)
+    conn.execute("INSERT INTO password_resets (token_hash, username, expires) VALUES (?, ?, ?)",
+                 (_token_hash(token), username.lower(), time.time() + ttl))
+    conn.commit()
+    return token
+
+
+def reset_user(conn, token: str) -> str | None:
+    """The account a reset link is for, if it is still valid (not used, not expired)."""
+    row = conn.execute("SELECT username, expires, used FROM password_resets WHERE token_hash=?",
+                       (_token_hash(token),)).fetchone()
+    return row["username"] if row and not row["used"] and row["expires"] > time.time() else None
+
+
+def use_reset(conn, token: str) -> str | None:
+    name = reset_user(conn, token)
+    if name:
+        conn.execute("UPDATE password_resets SET used=? WHERE token_hash=?", (time.time(), _token_hash(token)))
+        conn.commit()
+    return name
 
 
 def check_user(conn, username: str, password: str) -> bool:

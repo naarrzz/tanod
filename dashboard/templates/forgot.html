@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="auth">
+  <h2>Forgot password</h2>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if sent %}
+  <p class="notice">If that account has an email saved, a reset link is on its way. It works once, for 30 minutes.</p>
+  <p class="muted" style="font-size:13px">No email saved on your account? Ask your TANOD admin to reset it.</p>
+  <p><a class="btn secondary" href="/login">Back to sign in</a></p>
+  {% else %}
+  <form method="post" action="/forgot">
+    <p><label>Username or email<input type="text" name="who" autocomplete="username" autocapitalize="none" required autofocus></label></p>
+    <p><button class="btn" type="submit">Send reset link</button></p>
+  </form>
+  <p style="text-align:center;margin:0"><a href="/login">Back to sign in</a></p>
+  {% endif %}
+</section>
+{% endblock %}

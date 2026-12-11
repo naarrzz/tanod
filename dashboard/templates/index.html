@@ -1,6 +1,22 @@
 {% extends "base.html" %}
 {% block content %}
 {% if dry_run %}<div class="banner">Dry-run mode: firewall actions are logged, not applied.</div>{% endif %}
+{% set n_block = active|selectattr("kind", "equalto", "block")|list|length %}
+{% set n_alert = active|selectattr("kind", "equalto", "alert")|list|length %}
+<div class="stats">
+  <div class="stat"><span>Cameras protected</span><b>{{ devices|length }}</b><small>The camera is never cut off, only the attacker</small></div>
+  <div class="stat"><span>Attackers blocked</span><b class="hit">{{ n_block }}</b><small>LAN attackers by MAC, outside servers by IP</small></div>
+  <div class="stat"><span>Open alerts</span><b>{{ n_alert }}</b><small>No attacker to block, alert only</small></div>
+  <div class="stat"><span>Telegram alerts</span><b>{{ "On" if telegram_on else "Off" }}</b><small>{{ "Sent on every block and alert" if telegram_on else "Set TANOD_BOT_TOKEN and TANOD_CHAT_ID in .env" }}</small></div>
+</div>
+<style>
+  .stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:20px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .stat span { display:block; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }
+  .stat b { display:block; font-size:30px; line-height:1.3; }
+  .stat b.hit { color:var(--accent); }
+  .stat small { font-size:13px; color:var(--soft); }
+</style>
 
 {% if cameras %}
 <section id="camera" data-active="{{ cameras[0].active }}">
@@ -53,10 +69,10 @@
   .cam-off b { color:#f87171; font-size:clamp(13px, 7cqw, 26px); letter-spacing:.04em; }
   .cam-off b.wait { color:#e5e7eb; }
   .cam-off span { font-size:clamp(11px, 3.6cqw, 15px); color:#d1d5db; }
-  .cam-flag { position:absolute; z-index:2; top:10px; right:12px; background:rgba(180,35,24,.92); color:#fff; padding:5px 9px;
+  .cam-flag { position:absolute; z-index:2; top:10px; right:12px; background:#f5a524; color:#1a1205; padding:5px 9px;
               border-radius:4px; font:600 12px/1.3 system-ui, sans-serif; max-width:70%; text-align:right; }
   .cam-flag span { font-weight:400; display:block; }
-  .cam-why { margin:8px 0 0; padding:8px 10px; border-radius:6px; background:#fde8e7; color:#7f1d1d; font-size:13px; line-height:1.4; }
+  .cam-why { margin:8px 0 0; padding:8px 10px; border-radius:6px; background:var(--hit-bg); color:#ffd591; font-size:13px; line-height:1.4; }
   .cam-why[hidden] { display:none; }
   .cam-foot { margin:8px 0 0; font-size:13px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 </style>
@@ -248,31 +264,54 @@
 <section>
   <h2>Blocked attackers and open alerts</h2>
   <div class="table-wrap"><table>
-    <tr><th>Since</th><th>Action</th><th>Attacker</th><th>Camera</th><th>Reason</th><th></th></tr>
+    <tr><th>Since</th><th>Attacker</th><th>Camera</th><th>Reason</th><th>Caught by</th><th></th></tr>
     {% for e in active %}
     <tr>
-      <td>{{ e.ts|ts }}</td>
-      <td><span class="pill {{ e.kind }}">{{ e.kind }}</span><br><span class="muted">{{ e.source }}</span></td>
-      <td>{% if e.kind == "block" %}{{ e.target_ip }}{% if e.target_mac and e.target_mac != e.target_ip %}<br><span class="muted">MAC {{ e.target_mac }}</span>{% endif %}{% else %}<span class="muted">none found</span>{% endif %}</td>
+      <td class="mono">{{ e.ts|ts }}</td>
+      <td>{% if e.kind == "block" %}<span class="mono">{{ e.target_ip }}</span>{% if e.target_mac and e.target_mac != e.target_ip %}<br><span class="muted mono">MAC {{ e.target_mac }}</span>{% endif %}{% else %}<span class="pill alert">alert</span><br><span class="muted">none found</span>{% endif %}</td>
       <td>{{ e.device_name or e.victim_ip or "" }}</td>
       <td>{{ e.reason }} <a href="/events/{{ e.id }}">evidence</a></td>
-      <td><a class="btn" href="/release/{{ e.target_ip }}">{{ "Unblock" if e.kind == "block" else "Dismiss" }}</a></td>
+      <td><span class="pill {{ 'if-only' if e.source == 'isolation_forest' else 'neutral' }}">{{ e.source }}</span></td>
+      <td style="text-align:right"><a class="btn secondary" href="/release/{{ e.target_ip }}">{{ "Unblock" if e.kind == "block" else "Dismiss" }}</a></td>
     </tr>
     {% else %}
     <tr><td colspan="6" class="muted">Nothing is blocked.</td></tr>
     {% endfor %}
   </table></div>
+  <p class="muted" style="margin:10px 0 0;font-size:13px">Blocked by MAC, so changing its IP does not get the attacker back in. Unblock asks for your password again.</p>
 </section>
+
 {% if user.is_admin %}
 <section>
-  <h2>Cameras <span class="muted" style="font-weight:400;font-size:14px">admin view</span></h2>
+  <h2>Detection by attack <span class="muted">admin view · Setup A (Suricata) vs Setup B (Suricata + Isolation Forest)</span></h2>
+  <p class="muted" style="margin:0 0 12px;font-size:13px">Saved in the database each time an attack runs. "IF only" rows show what the AI adds over rules alone.</p>
+  <div class="table-wrap"><table style="min-width:760px">
+    <tr><th>#</th><th>Attack</th><th>CIA hit</th><th>Suricata</th><th>Isolation Forest</th><th>IP-MAC binding check</th><th>Result</th><th>Last run</th></tr>
+    {% for d in detections %}
+    <tr>
+      <td class="mono"><b>{{ d.code }}</b></td>
+      <td>{{ d.name }}</td>
+      <td class="mono">{{ d.cia }}</td>
+      {% for hit in [d.suricata, d.iforest, d.binding] %}<td class="{{ 'caught' if hit else 'muted' }}">{{ "Caught" if hit else "—" }}</td>{% endfor %}
+      <td><span class="pill {{ {'Both': 'both', 'IF only': 'if-only', 'Missed': 'missed'}.get(d.result, 'neutral') }}">{{ d.result }}</span></td>
+      <td class="mono muted">{{ d.ts|ts }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8" class="muted">No attacks run yet. Run: python -m gateway.simulate</td></tr>
+    {% endfor %}
+  </table></div>
+</section>
+<style> td.caught { color:var(--ok); font-weight:600; } </style>
+
+<section>
+  <h2>Cameras <span class="muted">admin view</span></h2>
   <div class="table-wrap"><table>
     <tr><th>Name</th><th>Link</th><th>IP / MAC (DHCP reservation)</th><th>Status</th><th>Last risk</th></tr>
     {% for d in devices %}
     <tr>
       <td>{{ d.name }}</td>
       <td>{{ d.link }}</td>
-      <td>{{ d.ip }}<br><span class="muted">{{ d.mac }}</span></td>
+      <td class="mono">{{ d.ip }}<br><span class="muted">{{ d.mac }}</span></td>
       <td><span class="pill {{ 'block' if d.status == 'attacked' else 'normal' }}">{{ "attacked, protected" if d.status == "attacked" else "normal" }}</span></td>
       <td>{{ d.last_risk if d.last_risk is not none else "" }}</td>
     </tr>
@@ -282,15 +321,17 @@
   </table></div>
 </section>
 {% endif %}
-<section>
+
+<div class="split">
+<section class="grow">
   <h2>Recent events</h2>
   <div class="table-wrap"><table>
     <tr><th>Time</th><th>Event</th><th>Attacker</th><th>Camera</th><th>Detected by</th><th>Risk</th><th>Reason</th></tr>
     {% for e in events %}
     <tr>
-      <td>{{ e.ts|ts }}</td>
+      <td class="mono">{{ e.ts|ts }}</td>
       <td><span class="pill {{ e.kind }}">{{ e.kind }}</span></td>
-      <td>{{ e.target_ip if e.kind != "alert" else "" }}</td>
+      <td class="mono">{{ e.target_ip if e.kind != "alert" else "" }}</td>
       <td>{{ e.device_name or e.victim_ip or "" }}</td>
       <td>{{ e.source }}</td>
       <td>{{ e.risk if e.risk is not none else "" }}</td>
@@ -301,4 +342,31 @@
     {% endfor %}
   </table></div>
 </section>
+{% if user.is_admin %}
+<section class="side">
+  <h2>Accounts</h2>
+  <p class="muted" style="margin:0 0 8px;font-size:13px">Only admins make accounts. No public sign-up.</p>
+  {% for u in users %}
+  <div class="acct"><span class="avatar">{{ u.username[:1]|upper }}</span><span style="flex:1">{{ u.username }}<br><small class="muted">{{ u.display_name or "" }}</small></span><span class="pill {{ 'block' if u.role == 'admin' else 'normal' }}">{{ u.role }}</span></div>
+  {% else %}
+  <p class="muted">Signed in with the built-in login. Make the first admin account.</p>
+  {% endfor %}
+  <p style="margin:14px 0 0"><a class="btn" href="/accounts">Manage accounts</a></p>
+</section>
+{% else %}
+<section class="side">
+  <h2>Your network is protected</h2>
+  <p style="margin:0 0 10px;color:var(--soft)">TANOD sits next to your firewall and VPN. When someone attacks a camera, TANOD finds them by MAC address and blocks them. Your cameras stay online.</p>
+  <p class="muted" style="margin:0;font-size:13px">Need a new camera or account? Message your TANOD admin.</p>
+</section>
+{% endif %}
+</div>
+<style>
+  .split { display:flex; flex-wrap:wrap; gap:20px; align-items:flex-start; }
+  .split > section { margin-bottom:0; }
+  .split .grow { flex:999 1 560px; min-width:0; }
+  .split .side { flex:1 1 300px; }
+  .acct { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line2); }
+  .avatar { width:32px; height:32px; border-radius:50%; background:var(--chip); display:flex; align-items:center; justify-content:center; font-weight:600; font-size:13px; }
+</style>
 {% endblock %}

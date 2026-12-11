@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="auth">
+  <h2>Pick a new password</h2>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if valid %}
+  <form method="post" action="/reset">
+    <input type="hidden" name="token" value="{{ token }}">
+    <p><label>New password (at least 8 characters)<input type="password" name="new" autocomplete="new-password" minlength="8" required autofocus></label></p>
+    <p><label>New password again<input type="password" name="again" autocomplete="new-password" minlength="8" required></label></p>
+    <p><button class="btn" type="submit">Save new password</button></p>
+  </form>
+  {% else %}
+  <p>This link expired or was already used.</p>
+  <p><a class="btn secondary" href="/forgot">Ask for a new link</a></p>
+  {% endif %}
+</section>
+{% endblock %}

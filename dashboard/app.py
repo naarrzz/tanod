@@ -2,7 +2,9 @@
 
     TANOD_DASHBOARD_PASSWORD=... uvicorn dashboard.app:app --port 8000
 
-Every page asks for a username and password (HTTP Basic). Two roles:
+Sign in on /login (a session cookie, 12 hours; Log out ends it). Scripts and tests can
+still send HTTP Basic. 5 wrong passwords lock that username for 15 minutes.
+Forgot password emails a one-time link (see dashboard/auth.py for the SMTP settings). Two roles:
   admin  the research team: installs TANOD, creates and removes accounts, sees device details
   user   the camera owner: watches the cameras, reads alerts and evidence, unblocks
 Accounts are created only by an admin (on /accounts, or python -m dashboard.users add);
@@ -19,6 +21,8 @@ Env:
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hmac
 import json
 import logging
@@ -30,11 +34,10 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.templating import Jinja2Templates
 from starlette.requests import ClientDisconnect
 
@@ -42,14 +45,14 @@ from alerts import telegram
 from gateway.enforce import Enforcer
 
 
-from . import db
+from . import auth, db
 from .demo import ATTACKS
 
 log = logging.getLogger("tanod.dashboard")
 DEV_PASSWORD = "tanod-dev"
 HERE = Path(__file__).parent
 
-security = HTTPBasic(realm="TANOD")
+SESSION_COOKIE = "tanod_session"
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 templates.env.filters["ts"] = lambda t: datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S") if t else ""
 templates.env.filters["pretty"] = lambda s: json.dumps(json.loads(s or "{}"), indent=2)
@@ -89,12 +92,55 @@ class User:
         return self.name
 
 
-def require_login(request: Request, creds: HTTPBasicCredentials = Depends(security)) -> User:
-    role = authenticate(request.app.state.conn, creds.username, creds.password)
-    if not role:
-        raise HTTPException(401, "Wrong username or password",
-                            headers={"WWW-Authenticate": 'Basic realm="TANOD"'})
-    return User(creds.username.lower(), role)
+def role_of(conn, username: str) -> str | None:
+    """Role of a signed-in name; the built-in "admin" counts only while no accounts exist."""
+    if db.list_users(conn):
+        return db.get_role(conn, username)
+    return "admin" if username == "admin" else None
+
+
+def client_addr(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def require_login(request: Request) -> User:
+    """The signed-in user, from the session cookie or (scripts, tests) HTTP Basic.
+    A browser that is not signed in is sent to /login."""
+    conn, limiter = request.app.state.conn, request.app.state.limiter
+    token = request.cookies.get(SESSION_COOKIE)
+    if token:
+        name = db.session_user(conn, token)
+        role = role_of(conn, name) if name else None
+        if role:
+            return User(name, role)
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("basic "):
+        try:
+            username, _, password = base64.b64decode(header[6:]).decode().partition(":")
+        except (binascii.Error, UnicodeDecodeError):
+            username = password = ""
+        addr = client_addr(request)
+        if limiter.blocked(username, addr):
+            raise HTTPException(429, "Too many wrong passwords. Wait 15 minutes.")
+        role = authenticate(conn, username, password)
+        if not role:
+            limiter.fail(username, addr)
+            raise HTTPException(401, "Wrong username or password")
+        limiter.success(username)
+        return User(username.lower(), role)
+    if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        raise HTTPException(303, "Sign in first", headers={"Location": "/login?next=" + quote(target, safe="")})
+    raise HTTPException(401, "Sign in first")
+
+
+def safe_next(target: str | None) -> str:
+    """Only go back to a page on this dashboard after signing in (no open redirect)."""
+    return target if target and target.startswith("/") and not target.startswith("//") and "\\" not in target else "/"
+
+
+def is_https(request: Request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
 
 
 def require_admin(user: User = Depends(require_login)) -> User:
@@ -156,6 +202,7 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         return response
     app.state.conn = db.ThreadConn(db_path or os.environ.get("TANOD_DB", "data/tanod.db"))
+    app.state.limiter = limiter = auth.Limiter()  # failed sign-ins, per dashboard
     app.state.enforcer = enforcer or Enforcer(dry_run=os.environ.get("TANOD_DRY_RUN", "1") != "0")
     app.state.frames = {}  # camera ip -> (latest JPEG from its phone page, time received)
     app.state.frame_owner = {}  # camera ip -> (id of the phone sending it, time of its last frame)
@@ -190,6 +237,9 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
             "demo": os.environ.get("TANOD_DEMO") == "1",
             "lan_url": os.environ.get("TANOD_LAN_URL"),
             "attacks": ATTACKS,
+            "detections": db.list_detections(conn) if user.is_admin else [],
+            "users": db.list_users(conn) if user.is_admin else [],
+            "telegram_on": telegram.configured(),
         })
 
     @app.get("/camera/status")
@@ -367,7 +417,7 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
 
     @app.post("/accounts", response_class=HTMLResponse)
     def add_account(request: Request, username: str = Form(""), name: str = Form(""), role: str = Form("user"),
-                    user: User = Depends(require_admin)):
+                    email: str = Form(""), user: User = Depends(require_admin)):
         from .users import generate_password
         conn = request.app.state.conn
         username = username.strip().lower()
@@ -380,8 +430,12 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
         if not db.list_users(conn) and role != "admin":
             return _accounts_page(request, user, "Make an admin account first, or you will lock yourself out.",
                                   status=400)
+        email = email.strip()
+        if email and (len(email) > 120 or "@" not in email or " " in email):
+            return _accounts_page(request, user, "That does not look like an email address.", status=400)
         pw = generate_password()
         db.set_user(conn, username, pw, name.strip() or username, role)
+        db.set_email(conn, username, email)
         return _accounts_page(request, user, created={"username": username, "password": pw, "role": role})
 
     @app.post("/accounts/{username}/remove", response_class=HTMLResponse)
@@ -395,10 +449,13 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
         db.delete_user(conn, username)
         return RedirectResponse("/accounts", status_code=303)
 
-    def _pw_page(request, user, error=None, done=False, status=200):
-        named = bool(db.list_users(request.app.state.conn))
+    def _pw_page(request, user, error=None, done=False, status=200, email_saved=False):
+        conn = request.app.state.conn
+        named = bool(db.list_users(conn))
+        me = db.get_user(conn, user.name) if named else None
         return templates.TemplateResponse(request, "password.html", {
-            "user": user, "error": error, "done": done, "named": named}, status_code=status)
+            "user": user, "error": error, "done": done, "named": named, "email": me["email"] if me else None,
+            "email_saved": email_saved}, status_code=status)
 
     @app.get("/password", response_class=HTMLResponse)
     def password_form(request: Request, user: User = Depends(require_login)):
@@ -422,7 +479,99 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
         if error:
             return _pw_page(request, user, error=error, status=400)
         db.set_user(conn, user.name, new)
+        db.delete_user_sessions(conn, user.name, keep=request.cookies.get(SESSION_COOKIE))
         return _pw_page(request, user, done=True)
+
+    @app.post("/account/email", response_class=HTMLResponse)
+    def change_email(request: Request, email: str = Form(""), user: User = Depends(require_login)):
+        conn = request.app.state.conn
+        email = email.strip()
+        if email and (len(email) > 120 or "@" not in email or " " in email):
+            return _pw_page(request, user, error="That does not look like an email address.", status=400)
+        if not db.list_users(conn):
+            return _pw_page(request, user, error="Add named accounts first.", status=400)
+        db.set_email(conn, user.name, email)
+        return _pw_page(request, user, email_saved=True)
+
+    # ---- sign in, sign out, forgot password -------------------------------
+    def _page(request, name, status=200, **ctx):
+        return templates.TemplateResponse(request, name, {"user": None, **ctx}, status_code=status)
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request, next: str = "/", reset: int = 0):
+        return _page(request, "login.html", next=safe_next(next), error=None,
+                     notice="Password changed. Sign in with the new one." if reset else None)
+
+    @app.post("/login", response_class=HTMLResponse)
+    def login(request: Request, username: str = Form(""), password: str = Form(""), next: str = Form("/")):
+        conn, addr = request.app.state.conn, client_addr(request)
+        username = username.strip().lower()
+        if limiter.blocked(username, addr):
+            return _page(request, "login.html", 429, next=safe_next(next), notice=None,
+                         error="Too many wrong passwords. Wait 15 minutes, or use Forgot password.")
+        role = authenticate(conn, username, password)
+        if not role:
+            limiter.fail(username, addr)
+            return _page(request, "login.html", 401, next=safe_next(next), notice=None,
+                         error="Wrong username or password.")
+        limiter.success(username)
+        resp = RedirectResponse(safe_next(next), status_code=303)
+        resp.set_cookie(SESSION_COOKIE, db.create_session(conn, username), max_age=db.SESSION_TTL,
+                        httponly=True, samesite="lax", secure=is_https(request))
+        return resp
+
+    @app.post("/logout")
+    def logout(request: Request):
+        token = request.cookies.get(SESSION_COOKIE)
+        if token:
+            db.delete_session(request.app.state.conn, token)
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(SESSION_COOKIE)
+        return resp
+
+    @app.get("/forgot", response_class=HTMLResponse)
+    def forgot_form(request: Request):
+        return _page(request, "forgot.html", sent=False)
+
+    @app.post("/forgot", response_class=HTMLResponse)
+    def forgot(request: Request, who: str = Form("")):
+        """Same answer whether or not the account exists, so this page cannot be used to find usernames."""
+        conn = request.app.state.conn
+        if limiter.over("forgot:" + client_addr(request), 5):
+            return _page(request, "forgot.html", 429, sent=False, error="Too many requests. Wait 15 minutes.")
+        u = db.find_user(conn, who) if who.strip() else None
+        if u and u["email"]:
+            token = db.create_reset(conn, u["username"])
+            base = auth.public_url()
+            if auth.mail_configured() and base:
+                auth.send_reset(u["email"], u["username"], f"{base}/reset?token={token}")
+            else:
+                base = base or str(request.base_url).rstrip("/")
+                log.warning("Email is not set up (TANOD_SMTP_HOST, TANOD_PUBLIC_URL). Reset link for %s: %s/reset?token=%s",
+                            u["username"], base, token)
+        return _page(request, "forgot.html", sent=True)
+
+    @app.get("/reset", response_class=HTMLResponse)
+    def reset_form(request: Request, token: str = ""):
+        ok = bool(token) and db.reset_user(request.app.state.conn, token)
+        return _page(request, "reset.html", 200 if ok else 400, token=token, valid=bool(ok), error=None)
+
+    @app.post("/reset", response_class=HTMLResponse)
+    def reset(request: Request, token: str = Form(""), new: str = Form(""), again: str = Form("")):
+        conn = request.app.state.conn
+        valid = bool(token) and bool(db.reset_user(conn, token))
+        error = None if valid else "This link expired or was already used. Ask for a new one."
+        if valid and len(new) < 8:
+            error = "Use at least 8 characters."
+        elif valid and new != again:
+            error = "The new passwords do not match."
+        if error:
+            return _page(request, "reset.html", 400, token=token, valid=valid, error=error)
+        name = db.use_reset(conn, token)
+        db.set_user(conn, name, new)
+        db.delete_user_sessions(conn, name)
+        limiter.success(name)
+        return RedirectResponse("/login?reset=1", status_code=303)
 
     return app
 
