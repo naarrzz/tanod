@@ -441,6 +441,6 @@ echo
 echo "Done. Camera Wi-Fi: \"$TANOD_SSID\" on channel $TANOD_CHANNEL, gateway $TANOD_GATEWAY_IP."
 [ -z "${NO_CAMERAS:-}" ] || echo "No cameras registered yet: rerun with TANOD_CAMERAS=... once you know their MACs."
 [ "$TANOD_DRY_RUN" = 1 ] && echo "Blocking is a DRY RUN (prints only). For real blocks: sudo TANOD_DRY_RUN=0 ./pi/setup.sh"
-echo "Make dashboard accounts before opening it:  sudo ./.venv/bin/python -m dashboard.users add narz --role admin --db data/tanod.db"
+echo "Make dashboard accounts before opening it:  sudo ./.venv/bin/python -m dashboard.users --db data/tanod.db add narz --role admin"
 echo "Dashboard: http://<pi-ip>:8000    Logs: journalctl -fu tanod-gateway"
 echo "Next: the 'Check it works' list in docs/pi-setup.md."

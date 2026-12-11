@@ -75,8 +75,8 @@ Each camera is `name|MAC|IP|wifi or wired`, and cameras are separated by `;`. Ca
 Then make the dashboard accounts (only an admin makes accounts, and there is no sign-up page):
 
 ```bash
-sudo ./.venv/bin/python -m dashboard.users add narz --role admin --db data/tanod.db
-sudo ./.venv/bin/python -m dashboard.users add owner --generate --db data/tanod.db
+sudo ./.venv/bin/python -m dashboard.users --db data/tanod.db add narz --role admin
+sudo ./.venv/bin/python -m dashboard.users --db data/tanod.db add owner --generate
 ```
 
 ### Settings
