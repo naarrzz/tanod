@@ -39,12 +39,53 @@ class DecisionLog:
         with self._lock:
             self._fh.write(json.dumps(row, default=str) + "\n")
 
-    def window(self, camera: str, start: float, score, flagged: bool) -> None:
+    def window(self, camera: str, start: float, score, flagged: bool, threshold: float | None = None) -> None:
+        """threshold is the camera's flag line on the same 0-100 risk scale (for the dashboard chart)."""
+        extra = {"threshold": round(threshold, 1)} if threshold is not None else {}
         self.write("window", start, camera=camera, score=round(score.score, 4),
-                   risk=round(score.risk, 1), flagged=flagged)
+                   risk=round(score.risk, 1), flagged=flagged, **extra)
 
     def close(self) -> None:
         self._fh.close()
+
+
+def recent(path: str | Path, seconds: float = 600, now: float | None = None, max_bytes: int = 2_000_000) -> dict:
+    """The last few minutes of the log, for the live dashboard chart.
+
+    Reads only the end of the file, so it stays fast on a log that is days long.
+    Returns {"cameras": {ip: {"points": [[ts, risk, flagged], ...], "threshold": t}},
+             "health": [ {ts, cpu, mem, temp, mbps}, ... ]}.
+    """
+    out: dict = {"cameras": {}, "health": []}
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            data = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return out
+    lines = data.splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]  # the first line may be cut in half
+    rows = []
+    for line in lines:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue
+    end = now if now is not None else max((r.get("ts", 0) for r in rows), default=0)
+    for r in rows:
+        if r.get("ts", 0) < end - seconds:
+            continue
+        if r.get("type") == "window":
+            cam = out["cameras"].setdefault(r["camera"], {"points": [], "threshold": None})
+            cam["points"].append([r["ts"], r.get("risk"), bool(r.get("flagged"))])
+            if r.get("threshold") is not None:
+                cam["threshold"] = r["threshold"]
+        elif r.get("type") == "health":
+            out["health"].append({k: r.get(k) for k in ("ts", "cpu", "mem", "temp", "mbps")})
+    return out
 
 
 def _lines(paths):

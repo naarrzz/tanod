@@ -207,6 +207,8 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
     app.state.frames = {}  # camera ip -> (latest JPEG from its phone page, time received)
     app.state.frame_owner = {}  # camera ip -> (id of the phone sending it, time of its last frame)
     app.state.frame_cond = threading.Condition()
+    from gateway.health import HealthSampler
+    app.state.health = HealthSampler([i for i in os.environ.get("TANOD_HEALTH_IFACES", "br0,wlan1,eth0").split(",") if i])
 
     def cams_state(request) -> list[dict]:
         conn, frames = request.app.state.conn, request.app.state.frames
@@ -241,6 +243,18 @@ def create_app(db_path: str | None = None, enforcer: Enforcer | None = None) -> 
             "users": db.list_users(conn) if user.is_admin else [],
             "telegram_on": telegram.configured(),
         })
+
+    @app.get("/api/live")
+    def live(request: Request, user: User = Depends(require_login)):
+        """Risk per camera over the last minutes (from the gateway's decision log) and gateway health now."""
+        from gateway.decision_log import recent
+        conn = request.app.state.conn
+        names = {d["ip"]: d["name"] for d in db.list_devices(conn)}
+        data = recent(os.environ.get("TANOD_DECISION_LOG", "data/decisions.jsonl"), seconds=600, now=time.time())
+        for ip, cam in data["cameras"].items():
+            cam["name"] = names.get(ip, ip)
+        data["now"] = request.app.state.health.sample()
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @app.get("/camera/status")
     def camera_status(request: Request, _=Depends(require_login)):
