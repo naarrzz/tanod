@@ -72,6 +72,26 @@ sudo TANOD_CAMERAS="Wi-Fi Camera|a4:cf:12:34:56:78|192.168.50.20|wifi;Wired CCTV
 
 Each camera is `name|MAC|IP|wifi or wired`, and cameras are separated by `;`. Camera IPs must be between `.2` and `.99`, because `.100` to `.199` is the DHCP pool for everything else.
 
+### Test cameras: Imou Ranger 2
+
+The group uses two Imou Ranger 2 (3MP) cameras: one on Wi-Fi (the attack target) and one wired. The Ranger 2 has an Ethernet port; the Ranger 2C does not.
+
+1. Set up each camera once in the Imou Life app while it is joined to `TANOD-LAB` (for the wired one, plug it into the Pi's `eth0`).
+2. Read each camera's MAC from the app (Device details) or from `cat /var/lib/misc/dnsmasq.leases`.
+3. Rerun setup with both cameras. The uplink is Wi-Fi (`wlan1`), so the Pi's own Ethernet port is free for the wired camera:
+
+```
+sudo TANOD_WAN_IF=wlan1 TANOD_WIRED_IF=eth0 TANOD_CAMERAS="Wi-Fi Camera|<mac>|192.168.50.20|wifi;Wired CCTV|<mac>|192.168.50.21|wired" ./pi/setup.sh
+```
+
+4. Check the stream from an approved viewer (`TANOD_VIEWERS`) in VLC. The password is the safety code on the camera's label:
+
+```
+rtsp://admin:<safety code>@192.168.50.20:554/cam/realmonitor?channel=1&subtype=0
+```
+
+Imou cameras also listen on TCP 37777 (their app and SDK login). The "repeated logins" Suricata rule watches that port too.
+
 Then make the dashboard accounts (only an admin makes accounts, and there is no sign-up page):
 
 ```bash
