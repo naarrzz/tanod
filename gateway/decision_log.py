@@ -1,0 +1,92 @@
+"""Decision log for the false alarm test (Test T4 in the revised paper).
+
+Every 2-second window of every camera is written here, flagged or not, so the
+false positive rate per window can be computed (flagged windows / all windows).
+Suricata alerts and binding-check findings are written too, each with its own
+"source", so the false alarms of Setup A (Suricata only) and Setup B
+(Suricata + Isolation Forest) can be counted separately.
+
+One JSON object per line (JSON Lines). Example lines:
+  {"ts": 1765864800.0, "type": "window", "camera": "192.168.50.20", "score": 0.41, "risk": 41.0, "flagged": false}
+  {"ts": 1765864802.0, "type": "suricata", "src": "192.168.50.99", "dst": "192.168.50.20", "priority": 1, "sid": 9000001, "signature": "..."}
+  {"ts": 1765864803.1, "type": "binding", "ip": "192.168.50.1", "mac": "de:ad:be:ef:00:99", "via": "arp", "reason": "..."}
+  {"ts": 1765864803.1, "type": "action", "kind": "block", "source": "isolation_forest", "target": "192.168.50.99", ...}
+
+Summarize a log with:  python -m gateway.decision_log data/decisions.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+
+class DecisionLog:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fh = open(self.path, "a", buffering=1)  # line-buffered: survives a crash
+        self._lock = threading.Lock()
+
+    def write(self, type_: str, ts: float | None = None, **fields) -> None:
+        row = {"ts": round(ts if ts is not None else time.time(), 3), "type": type_, **fields}
+        with self._lock:
+            self._fh.write(json.dumps(row, default=str) + "\n")
+
+    def window(self, camera: str, start: float, score, flagged: bool) -> None:
+        self.write("window", start, camera=camera, score=round(score.score, 4),
+                   risk=round(score.risk, 1), flagged=flagged)
+
+    def close(self) -> None:
+        self._fh.close()
+
+
+def summarize(path: str | Path) -> dict:
+    """Per camera: windows, flagged windows, false positive rate. Per source: alerts and blocks."""
+    windows: dict[str, Counter] = defaultdict(Counter)
+    sources: Counter = Counter()
+    blocks: Counter = Counter()
+    first = last = None
+    with open(path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            ts = row.get("ts")
+            if ts is not None:
+                first = ts if first is None else min(first, ts)
+                last = ts if last is None else max(last, ts)
+            t = row.get("type")
+            if t == "window":
+                c = windows[row["camera"]]
+                c["windows"] += 1
+                c["flagged"] += bool(row.get("flagged"))
+            elif t in ("suricata", "binding"):
+                sources[t] += 1
+            elif t == "action" and row.get("kind") == "block":
+                blocks[row.get("source", "?")] += 1
+    cams = {cam: {"windows": c["windows"], "flagged": c["flagged"],
+                  "fpr": (c["flagged"] / c["windows"]) if c["windows"] else 0.0}
+            for cam, c in sorted(windows.items())}
+    hours = ((last - first) / 3600) if first is not None and last is not None else 0.0
+    return {"hours": hours, "cameras": cams, "alerts": dict(sources), "blocks": dict(blocks)}
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Summarize a TANOD decision log (Test T4).")
+    ap.add_argument("path", nargs="?", default="data/decisions.jsonl")
+    args = ap.parse_args(argv)
+    s = summarize(args.path)
+    print(f"Log covers {s['hours']:.1f} h")
+    for cam, c in s["cameras"].items():
+        print(f"  {cam}: {c['windows']} windows, {c['flagged']} flagged, false positive rate {c['fpr']:.2%}")
+    print(f"Suricata alerts: {s['alerts'].get('suricata', 0)}   binding findings: {s['alerts'].get('binding', 0)}")
+    print("Blocks by source: " + (", ".join(f"{k} {v}" for k, v in s["blocks"].items()) or "none"))
+
+
+if __name__ == "__main__":
+    main()

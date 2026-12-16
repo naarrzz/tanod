@@ -289,7 +289,7 @@ EnvironmentFile=/etc/tanod/tanod.env
 WorkingDirectory=$REPO_DIR
 # start from a clean TANOD firewall table (blocks do not yet survive a restart)
 ExecStartPre=-/usr/sbin/nft delete table inet tanod
-ExecStart=$REPO_DIR/.venv/bin/python -m gateway.run --iface br0 --eve /var/log/suricata/eve.json --db $REPO_DIR/data/tanod.db
+ExecStart=$REPO_DIR/.venv/bin/python -m gateway.run --iface br0 --eve /var/log/suricata/eve.json --db $REPO_DIR/data/tanod.db --decision-log $REPO_DIR/data/decisions.jsonl
 Restart=on-failure
 RestartSec=5
 

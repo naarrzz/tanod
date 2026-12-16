@@ -118,6 +118,12 @@ Do these in order and tick each one. Watch the gateway's log in a second SSH win
 
 Write down in the PR or the paper which of these were tested on the real Pi.
 
+## Decision log (Test T4)
+
+The gateway writes every 2-second window of every camera, flagged or not, plus every Suricata alert, binding-check finding and block, to `data/decisions.jsonl`. This is the raw data for the false alarm test (T4). To see the false positive rate per camera and the blocks per source:
+
+    .venv/bin/python -m gateway.decision_log data/decisions.jsonl
+
 ## Range check (metal case)
 
 An aluminum case blocks part of the Wi-Fi signal. With the Pi in its case, walk away with a phone and note the signal strength (dBm, from a Wi-Fi analyzer app) at 1 m, 3 m, 5 m and 10 m, and where the camera will be mounted. If the camera's signal is weak, move the Pi closer or use a USB Wi-Fi adapter with an antenna as the AP. Put the readings in Chapter 4.

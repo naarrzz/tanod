@@ -31,7 +31,6 @@ See the table in README.md. In short: gateway/ (detection, decision, enforcement
 
 ## Known gaps (do not claim these are done)
 - A8 (beacon to a command server) is missed. See "Open design points" in README.md.
-- T9 log of every flagged window is not built yet.
 - Nothing has run on the real Raspberry Pi 5 yet: hostapd/dnsmasq config (WPA2/WPA3, client isolation), Suricata on the Pi, live capture, real nftables.
 - Dashboard HTTPS and login lockout are future hardening.
 
