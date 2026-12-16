@@ -10,6 +10,7 @@ One JSON object per line (JSON Lines). Example lines:
   {"ts": 1765864800.0, "type": "window", "camera": "192.168.50.20", "score": 0.41, "risk": 41.0, "flagged": false}
   {"ts": 1765864802.0, "type": "suricata", "src": "192.168.50.99", "dst": "192.168.50.20", "priority": 1, "sid": 9000001, "signature": "..."}
   {"ts": 1765864803.1, "type": "binding", "ip": "192.168.50.1", "mac": "de:ad:be:ef:00:99", "via": "arp", "reason": "..."}
+  {"ts": 1765864830.0, "type": "health", "cpu": 12.5, "mem": 31.0, "temp": 48.2, "mbps": {"br0": {"rx": 4.1, "tx": 0.2}}}
   {"ts": 1765864803.1, "type": "action", "kind": "block", "source": "isolation_forest", "target": "192.168.50.99", ...}
 
 Summarize a log with:  python -m gateway.decision_log data/decisions.jsonl*
@@ -58,6 +59,7 @@ def summarize(path: str | Path | list) -> dict:
     Takes one log or a list (rotated logs, .gz included)."""
     windows: dict[str, Counter] = defaultdict(Counter)
     sources: Counter = Counter()
+    health: dict[str, list[float]] = defaultdict(list)
     blocks: Counter = Counter()
     first = last = None
     for line in _lines(path if isinstance(path, list) else [path]):
@@ -78,11 +80,16 @@ def summarize(path: str | Path | list) -> dict:
             sources[t] += 1
         elif t == "action" and row.get("kind") == "block":
             blocks[row.get("source", "?")] += 1
+        elif t == "health":
+            for k in ("cpu", "mem", "temp"):
+                if row.get(k) is not None:
+                    health[k].append(row[k])
     cams = {cam: {"windows": c["windows"], "flagged": c["flagged"],
                   "fpr": (c["flagged"] / c["windows"]) if c["windows"] else 0.0}
             for cam, c in sorted(windows.items())}
     hours = ((last - first) / 3600) if first is not None and last is not None else 0.0
-    return {"hours": hours, "cameras": cams, "alerts": dict(sources), "blocks": dict(blocks)}
+    hs = {k: {"mean": round(sum(v) / len(v), 1), "max": max(v), "samples": len(v)} for k, v in health.items() if v}
+    return {"hours": hours, "cameras": cams, "alerts": dict(sources), "blocks": dict(blocks), "health": hs}
 
 
 def main(argv=None):
@@ -96,6 +103,9 @@ def main(argv=None):
         print(f"  {cam}: {c['windows']} windows, {c['flagged']} flagged, false positive rate {c['fpr']:.2%}")
     print(f"Suricata alerts: {s['alerts'].get('suricata', 0)}   binding findings: {s['alerts'].get('binding', 0)}")
     print("Blocks by source: " + (", ".join(f"{k} {v}" for k, v in s["blocks"].items()) or "none"))
+    names = {"cpu": "CPU %", "mem": "Memory %", "temp": "Temperature C"}
+    for k, h in s["health"].items():
+        print(f"{names.get(k, k)}: mean {h['mean']}, max {h['max']} ({h['samples']} samples)")
 
 
 if __name__ == "__main__":

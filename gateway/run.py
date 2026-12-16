@@ -38,6 +38,7 @@ from .spoof import BindingCheck, Observation
 from .suricata import parse_eve_line
 
 log = logging.getLogger("tanod.run")
+HEALTH_SECONDS = 30
 
 
 class GatewayPipeline:
@@ -218,7 +219,18 @@ def run_live(pipe: GatewayPipeline, iface: str, eve_path: str | None) -> None:
             start = window_start(slice_[0].ts if slice_ else time.time())
             pipe.on_slice(slice_, start)
 
+    def health() -> None:
+        """Every HEALTH_SECONDS, write CPU, memory, temperature and throughput to the decision log (T4)."""
+        from .health import HealthSampler
+        ifaces = [i for i in os.environ.get("TANOD_HEALTH_IFACES", f"{iface},wlan1,eth0").split(",") if i]
+        sampler = HealthSampler(ifaces)
+        while not stop_flag.wait(HEALTH_SECONDS):
+            h = sampler.sample()
+            pipe.dlog.write("health", h.pop("ts"), **h)
+
     threads = [threading.Thread(target=flusher, daemon=True)]
+    if pipe.dlog is not None:
+        threads.append(threading.Thread(target=health, daemon=True))
     if eve_path:
         threads.append(threading.Thread(target=tail_eve, args=(eve_path, pipe.on_alert, stop_flag.is_set), daemon=True))
     for t in threads:
