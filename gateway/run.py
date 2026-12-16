@@ -113,6 +113,33 @@ class GatewayPipeline:
 
 
 # ---- building the pipeline ------------------------------------------------
+def restore_blocks(conn, enforcer: Enforcer) -> int:
+    """Apply again every block that is still active in the database.
+
+    The firewall table is rebuilt empty at every start (the service deletes it
+    first), so without this a reboot or a gateway restart would let every
+    blocked attacker back in. Blocks released on the dashboard are not restored.
+    """
+    from dashboard import db
+    seen, n = set(), 0
+    for row in db.active_responses(conn):
+        if row["kind"] != "block":
+            continue
+        mac = row["target_mac"]
+        ip = row["target_ip"] if row["target_ip"] != mac else None
+        if (ip, mac) in seen:
+            continue
+        seen.add((ip, mac))
+        try:
+            enforcer.block(ip, mac)
+            n += 1
+        except Exception as e:  # one bad row must not stop the others or the gateway
+            log.error("could not restore block %s/%s: %s", ip, mac, e)
+    if n:
+        log.info("restored %d block(s) from the database", n)
+    return n
+
+
 def load_bank(reg: Registry, models_dir: str | None) -> tuple[ModelBank, dict]:
     if models_dir and Path(models_dir).exists():
         log.info("loading trained models from %s", models_dir)
@@ -141,6 +168,8 @@ def make_pipeline(models_dir: str | None = None, db_path: str | None = None, dry
             db.upsert_device(conn, d.name, d.mac, d.ip, d.kind, d.link)
     if not dry_run:
         enforcer.setup()
+    if conn is not None:
+        restore_blocks(conn, enforcer)
     return GatewayPipeline(reg, bank, enforcer, conn, baselines, on_action)
 
 

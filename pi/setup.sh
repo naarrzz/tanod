@@ -287,7 +287,7 @@ Wants=tanod-suricata.service
 [Service]
 EnvironmentFile=/etc/tanod/tanod.env
 WorkingDirectory=$REPO_DIR
-# start from a clean TANOD firewall table (blocks do not yet survive a restart)
+# start from a clean TANOD firewall table; gateway.run then restores the active blocks from the database
 ExecStartPre=-/usr/sbin/nft delete table inet tanod
 ExecStart=$REPO_DIR/.venv/bin/python -m gateway.run --iface br0 --eve /var/log/suricata/eve.json --db $REPO_DIR/data/tanod.db
 Restart=on-failure

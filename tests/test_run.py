@@ -126,3 +126,24 @@ def test_hostapd_commands_use_the_wifi_interface_when_sniffing_a_bridge(monkeypa
     pipe = make_pipeline(dry_run=True, iface="br0")
     cmds = pipe.enforcer.block(mac=ATTACKER_MAC)
     assert ["hostapd_cli", "-i", "wlan0", "deauthenticate", ATTACKER_MAC] in cmds
+
+
+# ---- blocks survive a restart --------------------------------------------
+def test_active_blocks_are_restored_and_released_ones_are_not(tmp_path):
+    from dashboard import db
+    from gateway.run import restore_blocks
+    conn = db.connect(tmp_path / "t.db")
+    db.record_event(conn, "block", ATTACKER, "scan", "suricata", target_mac=ATTACKER_MAC, victim_ip=CAM)
+    db.record_event(conn, "block", "de:ad:be:ef:00:98", "spoof", "binding_check",
+                    target_mac="de:ad:be:ef:00:98", victim_ip=CAM)
+    db.record_event(conn, "block", "192.168.50.77", "old", "suricata", victim_ip=CAM)
+    db.mark_released(conn, "192.168.50.77")
+    db.record_event(conn, "alert", CAM, "deauth", "isolation_forest", victim_ip=CAM)
+    enforcer = Enforcer(dry_run=True)
+    assert restore_blocks(conn, enforcer) == 2
+    flat = [" ".join(c) for c in enforcer.executed]
+    assert any(ATTACKER_MAC in c and "block_mac" in c for c in flat)
+    assert any(f"{{ {ATTACKER} }}" in c for c in flat)          # IP block kept for the IP attacker
+    assert any("de:ad:be:ef:00:98" in c for c in flat)
+    assert not any("192.168.50.77" in c for c in flat)          # released: stays released
+    assert not any(f"{{ {CAM} }}" in c for c in flat)           # an alert never blocks the camera
