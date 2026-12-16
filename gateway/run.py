@@ -46,7 +46,7 @@ class GatewayPipeline:
     and written to the dashboard database."""
 
     def __init__(self, registry: Registry, bank: ModelBank, enforcer: Enforcer,
-                 conn=None, baselines: dict | None = None, on_action=None):
+                 conn=None, baselines: dict | None = None, on_action=None, decision_log=None):
         self.reg = registry
         self.bank = bank
         self.enforcer = enforcer
@@ -55,6 +55,7 @@ class GatewayPipeline:
         self.engine = DecisionEngine(registry)
         self.check = BindingCheck(registry)
         self.on_action = on_action
+        self.dlog = decision_log  # DecisionLog for Test T4, or None
         self._lock = threading.Lock()
 
     def _apply(self, actions: list[Action]) -> list[Action]:
@@ -68,6 +69,9 @@ class GatewayPipeline:
                 from dashboard import db
                 db.record_event(self.conn, a.kind, a.key, a.reason, a.source, a.risk, a.evidence,
                                 target_mac=a.mac, victim_ip=a.victim)
+            if self.dlog is not None:
+                self.dlog.write("action", kind=a.kind, source=a.source, target=a.key, mac=a.mac,
+                                victim=a.victim, risk=a.risk, reason=a.reason)
             log.info("%s %s (%s): %s", a.kind, a.key, a.source, a.reason)
             if self.on_action:
                 self.on_action(a)
@@ -75,11 +79,16 @@ class GatewayPipeline:
 
     def on_alert(self, alert: SuricataAlert) -> list[Action]:
         with self._lock:
+            if self.dlog is not None:
+                self.dlog.write("suricata", alert.ts, src=alert.src, dst=alert.dst, priority=alert.priority,
+                                sid=alert.sid, signature=alert.signature)
             return self._apply(self.engine.on_suricata_alert(alert))
 
     def on_observation(self, obs: Observation) -> list[Action]:
         with self._lock:
             finding = self.check.check(obs)
+            if finding and self.dlog is not None:
+                self.dlog.write("binding", obs.ts, ip=obs.ip, mac=obs.mac, via=obs.via, finding=repr(finding))
             return self._apply(self.engine.on_spoof(finding)) if finding else []
 
     def on_slice(self, packets: list[Packet], start: float) -> list[Action]:
@@ -92,6 +101,8 @@ class GatewayPipeline:
                 score = self.bank.score(cam, w.features)
                 if score is None:
                     continue
+                if self.dlog is not None:
+                    self.dlog.window(cam, start, score, score.flagged)
                 out += self.engine.on_window(w, score.flagged, score.risk)
             return self._apply(out)
 
@@ -126,7 +137,7 @@ def load_bank(reg: Registry, models_dir: str | None) -> tuple[ModelBank, dict]:
 
 
 def make_pipeline(models_dir: str | None = None, db_path: str | None = None, dry_run: bool | None = None,
-                  iface: str = "wlan0", on_action=None) -> GatewayPipeline:
+                  iface: str = "wlan0", on_action=None, decision_log: str | None = None) -> GatewayPipeline:
     reg = registry_from_env()
     bank, baselines = load_bank(reg, models_dir)
     if dry_run is None:
@@ -141,7 +152,12 @@ def make_pipeline(models_dir: str | None = None, db_path: str | None = None, dry
             db.upsert_device(conn, d.name, d.mac, d.ip, d.kind, d.link)
     if not dry_run:
         enforcer.setup()
-    return GatewayPipeline(reg, bank, enforcer, conn, baselines, on_action)
+    dlog = None
+    if decision_log:
+        from .decision_log import DecisionLog
+        dlog = DecisionLog(decision_log)
+        log.info("writing every window and decision to %s (Test T4)", decision_log)
+    return GatewayPipeline(reg, bank, enforcer, conn, baselines, on_action, dlog)
 
 
 # ---- live loop ------------------------------------------------------------
@@ -206,10 +222,12 @@ def main(argv=None):
     ap.add_argument("--eve", help="Suricata eve.json to follow for rule alerts")
     ap.add_argument("--models", help="folder of trained per-camera models (joblib)")
     ap.add_argument("--db", default="data/tanod.db", help="dashboard database to write events to")
+    ap.add_argument("--decision-log", default="data/decisions.jsonl",
+                    help="JSON Lines log of every window and decision, for Test T4 ('' to turn off)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
-    pipe = make_pipeline(args.models, args.db, iface=args.iface or "wlan0")
+    pipe = make_pipeline(args.models, args.db, iface=args.iface or "wlan0", decision_log=args.decision_log or None)
     if args.pcap:
         actions = pipe.process_frames(list(frames_from_pcap(args.pcap)))
         print(f"{len(actions)} action(s) from {args.pcap}. See the dashboard.")
