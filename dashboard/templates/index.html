@@ -18,6 +18,109 @@
   .stat small { font-size:13px; color:var(--soft); }
 </style>
 
+<div class="live-row">
+<section id="risk" class="live-card">
+  <h2>Risk score per camera <span class="muted">· last 10 minutes · Isolation Forest</span></h2>
+  <div class="risk-legend" id="risk-legend"></div>
+  <svg id="risk-chart" viewBox="0 0 720 240" preserveAspectRatio="none" role="img" aria-label="Risk score per camera over the last 10 minutes"></svg>
+  <p class="muted risk-note" id="risk-note">Waiting for the gateway. The chart fills in as the gateway scores each 2-second window.</p>
+</section>
+<section id="health" class="live-card">
+  <h2>Gateway health <span class="muted">· live</span></h2>
+  <div class="hgrid">
+    <div class="h"><span>CPU</span><b id="h-cpu">—</b><svg class="spark" id="s-cpu" viewBox="0 0 100 24" preserveAspectRatio="none"></svg></div>
+    <div class="h"><span>Memory</span><b id="h-mem">—</b><svg class="spark" id="s-mem" viewBox="0 0 100 24" preserveAspectRatio="none"></svg></div>
+    <div class="h"><span>Temperature</span><b id="h-temp">—</b><svg class="spark" id="s-temp" viewBox="0 0 100 24" preserveAspectRatio="none"></svg></div>
+    <div class="h"><span>Camera traffic</span><b id="h-net">—</b><svg class="spark" id="s-net" viewBox="0 0 100 24" preserveAspectRatio="none"></svg></div>
+  </div>
+  <p class="muted" style="margin:10px 0 0;font-size:13px">Recorded every 30 s for Test T4. Traffic is the camera bridge (br0).</p>
+</section>
+</div>
+<style>
+  .live-row { display:grid; grid-template-columns:minmax(0,2fr) minmax(260px,1fr); gap:20px; }
+  @media (max-width:900px) { .live-row { grid-template-columns:1fr; } }
+  .live-card { margin-bottom:20px; }
+  #risk-chart { width:100%; height:240px; display:block; }
+  .risk-legend { display:flex; flex-wrap:wrap; gap:6px 16px; font-size:13px; color:var(--soft); margin-bottom:6px; }
+  .risk-legend i { display:inline-block; width:12px; height:3px; border-radius:2px; vertical-align:middle; margin-right:6px; }
+  .risk-note { margin:8px 0 0; font-size:13px; }
+  .hgrid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .h { background:var(--bg); border:1px solid var(--line2); border-radius:8px; padding:10px 12px; }
+  .h span { display:block; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }
+  .h b { display:block; font-size:22px; line-height:1.3; font-variant-numeric:tabular-nums; }
+  .h b.warn { color:var(--hit); } .h b.bad { color:var(--bad); }
+  .spark { width:100%; height:24px; display:block; margin-top:4px; }
+</style>
+<script>
+(() => {
+  const COLORS = ["#8fb8ff", "#f5a524", "#7ee0b5", "#d7a8ff", "#ff9b9b", "#9ae6ff"];
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 720, H = 240, L = 34, R = 8, T = 8, B = 22, SPAN = 600;
+  const hist = { cpu: [], mem: [], temp: [], net: [] };
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+
+  function drawRisk(data, now) {
+    const svg = document.getElementById("risk-chart"), legend = document.getElementById("risk-legend");
+    svg.replaceChildren(); legend.replaceChildren();
+    const x = ts => L + (W - L - R) * (1 - (now - ts) / SPAN), y = r => T + (H - T - B) * (1 - Math.min(r, 100) / 100);
+    for (const v of [0, 25, 50, 75, 100]) {
+      el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "#1f2a3c" }, svg);
+      el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end", fill: "#9aa6b8", "font-size": 11 }, svg).textContent = v;
+    }
+    for (const m of [10, 5, 0]) el("text", { x: x(now - m * 60), y: H - 6, "text-anchor": "middle", fill: "#9aa6b8", "font-size": 11 }, svg)
+      .textContent = m ? `-${m} min` : "now";
+    const cams = Object.entries(data.cameras || {});
+    let flagged = 0;
+    cams.forEach(([ip, c], i) => {
+      const col = COLORS[i % COLORS.length], pts = c.points.filter(p => p[1] != null);
+      const item = document.createElement("span"); item.innerHTML = `<i style="background:${col}"></i>`;
+      item.append(`${c.name}${c.threshold != null ? ` · flag line ${c.threshold}` : ""}`); legend.appendChild(item);
+      if (c.threshold != null) el("line", { x1: L, x2: W - R, y1: y(c.threshold), y2: y(c.threshold), stroke: col,
+        "stroke-dasharray": "4 4", "stroke-opacity": .55 }, svg);
+      if (pts.length) el("polyline", { points: pts.map(p => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" "),
+        fill: "none", stroke: col, "stroke-width": 2, "vector-effect": "non-scaling-stroke", "stroke-linejoin": "round" }, svg);
+      for (const p of pts) if (p[2]) { flagged++;
+        el("circle", { cx: x(p[0]), cy: y(p[1]), r: 3.5, fill: "#ff9b9b", stroke: "#3d1518" }, svg); }
+    });
+    const note = document.getElementById("risk-note");
+    note.hidden = cams.length > 0;
+    if (cams.length) { note.hidden = false;
+      note.textContent = flagged ? `${flagged} flagged window(s) in the last 10 minutes (red dots). A camera is reported as attacked after 2 in a row.`
+                                 : "No flagged windows in the last 10 minutes. Dashed lines are each camera's flag line."; }
+  }
+
+  function spark(id, arr, max) {
+    const svg = document.getElementById(id); svg.replaceChildren();
+    if (arr.length < 2) return;
+    const top = max || Math.max(...arr, 1);
+    el("polyline", { points: arr.map((v, i) => `${(i * 100 / (arr.length - 1)).toFixed(1)},${(24 - 22 * Math.min(v / top, 1)).toFixed(1)}`).join(" "),
+      fill: "none", stroke: "#8fb8ff", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke" }, svg);
+  }
+  function show(id, v, unit, warn, bad) {
+    const b = document.getElementById(id);
+    b.textContent = v == null ? "—" : `${v}${unit}`;
+    b.className = v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
+  }
+  function drawHealth(h) {
+    const br = (h.mbps || {}).br0, net = br ? +(br.rx + br.tx).toFixed(2) : null;
+    for (const [k, v] of [["cpu", h.cpu], ["mem", h.mem], ["temp", h.temp], ["net", net]])
+      if (v != null) { hist[k].push(v); if (hist[k].length > 60) hist[k].shift(); }
+    show("h-cpu", h.cpu, "%", 70, 90); show("h-mem", h.mem, "%", 75, 90);
+    show("h-temp", h.temp, " °C", 70, 80); show("h-net", net, " Mbps", 1e9, 1e9);
+    spark("s-cpu", hist.cpu, 100); spark("s-mem", hist.mem, 100); spark("s-temp", hist.temp, 90); spark("s-net", hist.net);
+  }
+
+  async function tick() {
+    try {
+      const d = await (await fetch("/api/live", { cache: "no-store" })).json();
+      drawRisk(d, Date.now() / 1000); drawHealth(d.now || {});
+    } catch (e) { /* the next tick tries again */ }
+  }
+  tick(); setInterval(tick, 3000);
+})();
+</script>
+
 {% if cameras %}
 <section id="camera" data-active="{{ cameras[0].active }}">
   <h2 style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">Live {{ "cameras" if cameras|length > 1 else "camera" }}

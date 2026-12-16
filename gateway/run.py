@@ -103,7 +103,9 @@ class GatewayPipeline:
                 if score is None:
                     continue
                 if self.dlog is not None:
-                    self.dlog.window(cam, start, score, score.flagged)
+                    m = self.bank.models.get(cam)
+                    thr = 100.0 * m.threshold if m is not None and m.threshold is not None else None
+                    self.dlog.window(cam, start, score, score.flagged, thr)
                 out += self.engine.on_window(w, score.flagged, score.risk)
             return self._apply(out)
 

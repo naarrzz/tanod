@@ -390,3 +390,30 @@ def test_user_saves_own_email(client):
     assert client.post("/account/email", data={"email": "not-an-email"}).status_code == 400
     assert "Email saved" in client.post("/account/email", data={"email": "me@example.com"}).text
     assert db.get_user(conn, "owner")["email"] == "me@example.com"
+
+
+# ---- live risk chart and health ----------------------------------------
+def test_live_api_needs_login_and_returns_recent_risk(client, tmp_path, monkeypatch):
+    import json
+    import time
+    log = tmp_path / "decisions.jsonl"
+    now = time.time()
+    rows = [{"ts": now - 4000, "type": "window", "camera": CAM, "risk": 10, "flagged": False},  # too old
+            {"ts": now - 4, "type": "window", "camera": CAM, "risk": 40, "flagged": False, "threshold": 62.4},
+            {"ts": now - 2, "type": "window", "camera": CAM, "risk": 80, "flagged": True, "threshold": 62.4},
+            {"ts": now - 1, "type": "health", "cpu": 5, "mem": 20, "temp": 41}]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    monkeypatch.setenv("TANOD_DECISION_LOG", str(log))
+    assert client.get("/api/live").status_code == 401
+    d = client.get("/api/live", auth=ADMIN).json()
+    cam = d["cameras"][CAM]
+    assert cam["name"] == "Wi-Fi Camera" and cam["threshold"] == 62.4
+    assert [p[1] for p in cam["points"]] == [40, 80] and cam["points"][1][2] is True
+    assert d["health"][0]["temp"] == 41 and "cpu" in d["now"]
+
+
+def test_live_api_without_a_log_is_empty(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("TANOD_DECISION_LOG", str(tmp_path / "missing.jsonl"))
+    d = client.get("/api/live", auth=ADMIN).json()
+    assert d["cameras"] == {} and d["health"] == []
+    assert "Risk score per camera" in client.get("/", auth=ADMIN).text
