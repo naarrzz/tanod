@@ -126,3 +126,34 @@ def test_hostapd_commands_use_the_wifi_interface_when_sniffing_a_bridge(monkeypa
     pipe = make_pipeline(dry_run=True, iface="br0")
     cmds = pipe.enforcer.block(mac=ATTACKER_MAC)
     assert ["hostapd_cli", "-i", "wlan0", "deauthenticate", ATTACKER_MAC] in cmds
+
+
+# ---- eve.json rotation -----------------------------------------------------
+def test_tail_eve_keeps_reading_after_logrotate_truncates_the_file(tmp_path):
+    import json as _json
+    import threading
+    import time as _time
+
+    from gateway.run import tail_eve
+    eve = tmp_path / "eve.json"
+    eve.write_text("old line\n" * 50)
+    got, stop = [], threading.Event()
+
+    def alert(sig):
+        return _json.dumps({"timestamp": "2026-12-16T14:00:00.000000+0800", "event_type": "alert",
+                            "src_ip": ATTACKER, "dest_ip": CAM,
+                            "alert": {"signature": sig, "signature_id": 9000001, "severity": 1}}) + "\n"
+    t = threading.Thread(target=tail_eve, args=(str(eve), got.append, stop.is_set, 0.02), daemon=True)
+    t.start()
+    _time.sleep(0.2)
+    with open(eve, "a") as fh:
+        fh.write(alert("before"))
+    _time.sleep(0.2)
+    eve.write_text("")                       # copytruncate
+    _time.sleep(0.2)
+    with open(eve, "a") as fh:
+        fh.write(alert("after"))
+    _time.sleep(0.3)
+    stop.set()
+    t.join(1)
+    assert [a.signature for a in got] == ["before", "after"]

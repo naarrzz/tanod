@@ -12,11 +12,13 @@ One JSON object per line (JSON Lines). Example lines:
   {"ts": 1765864803.1, "type": "binding", "ip": "192.168.50.1", "mac": "de:ad:be:ef:00:99", "via": "arp", "reason": "..."}
   {"ts": 1765864803.1, "type": "action", "kind": "block", "source": "isolation_forest", "target": "192.168.50.99", ...}
 
-Summarize a log with:  python -m gateway.decision_log data/decisions.jsonl
+Summarize a log with:  python -m gateway.decision_log data/decisions.jsonl*
+(the * includes the weekly rotated copies, which logrotate compresses to .gz)
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import threading
 import time
@@ -44,31 +46,38 @@ class DecisionLog:
         self._fh.close()
 
 
-def summarize(path: str | Path) -> dict:
-    """Per camera: windows, flagged windows, false positive rate. Per source: alerts and blocks."""
+def _lines(paths):
+    for p in paths:
+        opener = gzip.open if str(p).endswith(".gz") else open
+        with opener(p, "rt") as fh:
+            yield from fh
+
+
+def summarize(path: str | Path | list) -> dict:
+    """Per camera: windows, flagged windows, false positive rate. Per source: alerts and blocks.
+    Takes one log or a list (rotated logs, .gz included)."""
     windows: dict[str, Counter] = defaultdict(Counter)
     sources: Counter = Counter()
     blocks: Counter = Counter()
     first = last = None
-    with open(path) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            ts = row.get("ts")
-            if ts is not None:
-                first = ts if first is None else min(first, ts)
-                last = ts if last is None else max(last, ts)
-            t = row.get("type")
-            if t == "window":
-                c = windows[row["camera"]]
-                c["windows"] += 1
-                c["flagged"] += bool(row.get("flagged"))
-            elif t in ("suricata", "binding"):
-                sources[t] += 1
-            elif t == "action" and row.get("kind") == "block":
-                blocks[row.get("source", "?")] += 1
+    for line in _lines(path if isinstance(path, list) else [path]):
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        ts = row.get("ts")
+        if ts is not None:
+            first = ts if first is None else min(first, ts)
+            last = ts if last is None else max(last, ts)
+        t = row.get("type")
+        if t == "window":
+            c = windows[row["camera"]]
+            c["windows"] += 1
+            c["flagged"] += bool(row.get("flagged"))
+        elif t in ("suricata", "binding"):
+            sources[t] += 1
+        elif t == "action" and row.get("kind") == "block":
+            blocks[row.get("source", "?")] += 1
     cams = {cam: {"windows": c["windows"], "flagged": c["flagged"],
                   "fpr": (c["flagged"] / c["windows"]) if c["windows"] else 0.0}
             for cam, c in sorted(windows.items())}
@@ -78,9 +87,10 @@ def summarize(path: str | Path) -> dict:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Summarize a TANOD decision log (Test T4).")
-    ap.add_argument("path", nargs="?", default="data/decisions.jsonl")
+    ap.add_argument("paths", nargs="*", default=["data/decisions.jsonl"],
+                    help="one or more logs; rotated ones too, e.g. data/decisions.jsonl*")
     args = ap.parse_args(argv)
-    s = summarize(args.path)
+    s = summarize(sorted(args.paths))
     print(f"Log covers {s['hours']:.1f} h")
     for cam, c in s["cameras"].items():
         print(f"  {cam}: {c['windows']} windows, {c['flagged']} flagged, false positive rate {c['fpr']:.2%}")
