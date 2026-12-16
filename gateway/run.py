@@ -161,20 +161,38 @@ def make_pipeline(models_dir: str | None = None, db_path: str | None = None, dry
 
 
 # ---- live loop ------------------------------------------------------------
-def tail_eve(path: str, on_alert, stop) -> None:
-    """Follow Suricata's eve.json and hand priority-1 alerts to the pipeline."""
+def tail_eve(path: str, on_alert, stop, poll: float = 0.2) -> None:
+    """Follow Suricata's eve.json and hand priority-1 alerts to the pipeline.
+
+    logrotate either truncates eve.json in place (copytruncate) or moves it and
+    Suricata starts a new file. Both are noticed, and reading starts again at the
+    top of the new file, so alerts keep coming after a rotation.
+    """
     while not stop() and not Path(path).exists():
         time.sleep(0.5)
-    with open(path) as fh:
-        fh.seek(0, 2)  # start at the end; only new alerts matter
+    fh = open(path)
+    fh.seek(0, 2)  # start at the end; only new alerts matter
+    inode = os.fstat(fh.fileno()).st_ino
+    try:
         while not stop():
             line = fh.readline()
-            if not line:
-                time.sleep(0.2)
+            if line:
+                alert = parse_eve_line(line)
+                if alert:
+                    on_alert(alert)
                 continue
-            alert = parse_eve_line(line)
-            if alert:
-                on_alert(alert)
+            time.sleep(poll)
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                continue  # moved away; wait for Suricata to make the new one
+            if st.st_ino != inode or st.st_size < fh.tell():
+                log.info("eve.json was rotated; reading the new file")
+                fh.close()
+                fh = open(path)
+                inode = os.fstat(fh.fileno()).st_ino
+    finally:
+        fh.close()
 
 
 def run_live(pipe: GatewayPipeline, iface: str, eve_path: str | None) -> None:

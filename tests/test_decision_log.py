@@ -62,3 +62,14 @@ def test_summary_false_positive_rate(tmp_path):
     s = summarize(p)
     assert s["cameras"][CAM] == {"windows": 4, "flagged": 1, "fpr": 0.25}
     assert s["alerts"] == {"suricata": 1}
+
+
+def test_summary_reads_rotated_gz_logs(tmp_path):
+    import gzip
+    old = tmp_path / "d.jsonl.1.gz"
+    with gzip.open(old, "wt") as fh:
+        fh.write(json.dumps({"ts": 0, "type": "window", "camera": CAM, "flagged": True}) + "\n")
+    new = tmp_path / "d.jsonl"
+    new.write_text(json.dumps({"ts": 2, "type": "window", "camera": CAM, "flagged": False}) + "\n")
+    s = summarize([str(old), str(new)])
+    assert s["cameras"][CAM]["windows"] == 2 and s["cameras"][CAM]["flagged"] == 1

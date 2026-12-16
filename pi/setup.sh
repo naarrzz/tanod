@@ -422,6 +422,21 @@ sudo -u "$OWNER" bash -c "cd '$REPO_DIR' && { [ -d .venv ] || python3 -m venv .v
   && ./.venv/bin/pip install -q -r requirements.txt scapy"
 sudo -u "$OWNER" mkdir -p "$REPO_DIR/data"
 
+say "log rotation for the decision log (Test T4)"
+# about 10 MB a day with two cameras; keep 8 weeks, compressed. copytruncate keeps the
+# gateway's open file working. Read every copy with: python -m gateway.decision_log data/decisions.jsonl*
+cat >/etc/logrotate.d/tanod <<EOF
+$REPO_DIR/data/decisions.jsonl {
+    weekly
+    rotate 8
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+}
+EOF
+
 say "starting TANOD"
 systemctl daemon-reload
 systemctl enable tanod-net tanod-hostapd dnsmasq tanod-suricata tanod-gateway tanod-dashboard >/dev/null 2>&1
